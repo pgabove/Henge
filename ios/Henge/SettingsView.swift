@@ -132,8 +132,8 @@ struct SettingsView: View {
                         Text(L10n.text("Adds a USB touchscreen, the kind a touch monitor has, so macOS 27's own touch support can handle your fingers. When macOS asks the panel for touches, fingers on the Mac's screen go straight to macOS (tap, scroll, pinch, drag) and the Sill modes above step aside; four fingers still show the toolbar. Until then the Sill modes work as before. Applies the next time a Mac starts."))
                             .font(.footnote).foregroundStyle(.secondary)
                         if macTouchscreen {
-                            Toggle(L10n.text("Send Touches Even If macOS Doesn't Ask"), isOn: $macTouchscreenForce)
-                            Text(L10n.text("For testing. Sends fingers to macOS from the start instead of waiting for macOS to ask. If the Mac stops answering your fingers, turn this off and restart the Mac."))
+                            Toggle(L10n.text("Native Touch (Touchscreen MacBook Pro Style)"), isOn: $macTouchscreenForce)
+                            Text(L10n.text("Fingers go to macOS as real touches, the way the touchscreen MacBook Pro gets them: tap, scroll, pinch, long press, and the Dock and Mission Control. macOS 27 only takes a touchscreen tagged with its display, so the iDream touch helper inside macOS does that. Set it up once: run the iDream setup command in Terminal again, then allow idream-touch under Privacy & Security (Input Monitoring, and System & App Protection Override). Without the helper running, touches do nothing: turn this off to get the Sill modes back. Applies the next time a Mac starts."))
                                 .font(.footnote).foregroundStyle(.secondary)
                         }
                     }

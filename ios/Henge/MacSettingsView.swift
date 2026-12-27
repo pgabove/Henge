@@ -114,8 +114,8 @@ struct MacSettingsView: View {
                     .deskCard()
                     .onSubmit(save)
 
-                if mac.isExternal {
-                    DeskHeading(L10n.text("Portable SSD Auto-Adapt"))
+                if true {
+                    DeskHeading(L10n.text(mac.isExternal ? "Portable SSD Auto-Adapt" : "Auto-Adapt"))
                     VStack(alignment: .leading, spacing: 10) {
                         Toggle(L10n.format("Auto-adapt RAM & display to this %@", String(describing: Device.name)), isOn: Binding(
                             get: { mac.adaptsToHost },
@@ -413,9 +413,16 @@ struct MacSettingsView: View {
                                     .font(.system(size: 16))
                                     .disabled(machines.deleting != nil || machines.moving != nil || machines.resizing != nil)
                             }
-                            Text(L10n.format("Auto-configured for this %@ at %@ × %@. Turn off \"Portable SSD Auto-Adapt\" above to choose manual presets or custom resolution. Applies on next boot.", String(describing: Device.name), String(describing: mac.screen.width), String(describing: mac.screen.height)))
+                            Text(L10n.format("Auto-configured for this %@ at %@ × %@. Turn off \"Auto-adapt RAM & display\" at the top of this page to choose a preset or a custom resolution. Applies on next boot.", String(describing: Device.name), String(describing: mac.screen.width), String(describing: mac.screen.height)))
                                 .font(.system(size: 13)).foregroundStyle(Desk.dim)
                         } else {
+                            if Device.isPad {
+                                Toggle(L10n.format("Retina (%@ × %@ at 2x, sharpest)", String(describing: Device.retinaScreen.width), String(describing: Device.retinaScreen.height)), isOn: Binding(get: { mac.isRetina }, set: { mac.retina = $0; save() }))
+                                    .font(.system(size: 16))
+                                    .disabled(machines.deleting != nil || machines.moving != nil || machines.resizing != nil)
+                                Text(L10n.text("Retina overrides the presets below. Turn it off to pick one."))
+                                    .font(.system(size: 13)).foregroundStyle(Desk.dim)
+                            }
                             let resolutionGroups: [(String, [(String, Int, Int)])] = [
                                 ("iPad Pro 13″ (M5)", [("100%", 2752, 2064), ("60%", 1652, 1238), ("50%", 1376, 1032)]),
                                 ("iPad Pro 11″ (M5)", [("100%", 2420, 1668), ("60%", 1452, 1002), ("50%", 1210, 834)]),

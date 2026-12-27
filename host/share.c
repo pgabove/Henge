@@ -650,6 +650,25 @@ static const char install_script[] =
     "</dict></plist>\n"
     "EOF\n"
     "launchctl bootstrap \"gui/$(id -u)\" \"$P\" || launchctl kickstart -k \"gui/$(id -u)/com.henge.agent\" 2>/dev/null || true\n"
+    "T=\"$HOME/Library/LaunchAgents/com.idream.touch.plist\"\n"
+    "launchctl bootout \"gui/$(id -u)/com.idream.touch\" 2>/dev/null || true\n"
+    "killall idream-touch 2>/dev/null || true\n"
+    "if curl -fsS http://" HV_SHARE_ADDR "/.idream/touch -o \"$D/idream-touch.gz\" && gunzip -f \"$D/idream-touch.gz\"; then\n"
+    "chmod 755 \"$D/idream-touch\"\n"
+    "cat > \"$T\" <<EOF\n"
+    "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+    "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n"
+    "<plist version=\"1.0\"><dict>\n"
+    "<key>Label</key><string>com.idream.touch</string>\n"
+    "<key>ProgramArguments</key><array><string>$D/idream-touch</string></array>\n"
+    "<key>RunAtLoad</key><true/><key>KeepAlive</key><true/><key>ThrottleInterval</key><integer>30</integer>\n"
+    "<key>LimitLoadToSessionType</key><string>Aqua</string>\n"
+    "<key>ProcessType</key><string>Interactive</string>\n"
+    "</dict></plist>\n"
+    "EOF\n"
+    "launchctl bootstrap \"gui/$(id -u)\" \"$T\" || launchctl kickstart -k \"gui/$(id -u)/com.idream.touch\" 2>/dev/null || true\n"
+    "echo \"Native touch helper: $D/idream-touch (log: ~/Library/Logs/idream-touch.log)\"\n"
+    "else rm -f \"$D/idream-touch.gz\"; fi\n"
     "echo 'iDream is set up. Shared folder: ~/iDream (log: ~/Library/Logs/henge-agent.log)'\n";
 
 /* What "curl -s http://10.0.2.4/.henge/lighten | sh" runs in macOS: less background work and drawing, for a Mac
@@ -703,9 +722,9 @@ static const char unlighten_script[] =
     "echo 'Back as it was, apart from the wallpaper (System Settings, Wallpaper).'\n"
     "echo 'Log out and back in (or restart) for all of it to take effect.'\n";
 
-static int serve_agent(Conn *c, Request *r) {
+static int serve_file(Conn *c, Request *r, const char *path) {
     if (body_discard(c, r) != 0) return -1;
-    int fd = agent_path[0] ? open(agent_path, O_RDONLY) : -1;
+    int fd = path[0] ? open(path, O_RDONLY) : -1;
     struct stat st;
     if (fd < 0 || fstat(fd, &st) != 0) {
         if (fd >= 0) close(fd);
@@ -718,6 +737,18 @@ static int serve_agent(Conn *c, Request *r) {
                                : respond_empty(c, r, 500, "Internal Server Error");
     free(data);
     return rc;
+}
+
+static int serve_agent(Conn *c, Request *r) { return serve_file(c, r, agent_path); }
+
+/* The native-touch helper (tools/idream-touch.m) sits beside the agent in the app. */
+static int serve_touch_helper(Conn *c, Request *r) {
+    char path[PATH_MAX];
+    path[0] = 0;
+    const char *slash = strrchr(agent_path, '/');
+    if (slash && (size_t)(slash - agent_path) + 20 < sizeof path)
+        snprintf(path, sizeof path, "%.*s/idream-touch.gz", (int)(slash - agent_path), agent_path);
+    return serve_file(c, r, path);
 }
 
 /* GET ?since=N waits up to 25 s for a newer clipboard than N. */
@@ -803,6 +834,7 @@ static int serve_henge(Conn *c, Request *r, size_t prefix_len) {
         return respond(c, r, 200, "OK", "Content-Type: text/plain\r\n", s, strlen(s));
     }
     if (!strcmp(what, "agent") && !strcmp(r->method, "GET")) return serve_agent(c, r);
+    if (!strcmp(what, "touch") && !strcmp(r->method, "GET")) return serve_touch_helper(c, r);
     int is_idream = (prefix_len == 9);
     if (!strcmp(what, "clipboard") && !strcmp(r->method, "GET")) return clipboard_get(c, r, is_idream);
     if (!strcmp(what, "clipboard") && !strcmp(r->method, "PUT")) return clipboard_put(c, r, is_idream);

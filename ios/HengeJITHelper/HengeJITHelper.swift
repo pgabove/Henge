@@ -62,7 +62,7 @@ private enum HengeJITWork {
                 switch readiness {
                 case .ready(let security):
                     return .init(success: true,
-                                 message: "LocalDevVPN is connected and Developer Disk Image (DDI) is ready." + portNote,
+                                 message: "The loopback VPN (Clash Mi or LocalDevVPN) is connected and Developer Disk Image (DDI) is ready." + portNote,
                                  txmPresent: security.isTXMPresent)
                 case .unreachable(let reason), .preparationFailed(let reason):
                     return .init(success: false, message: reason + portNote, txmPresent: StikJIT.isTXMPresent)
