@@ -21,9 +21,10 @@
 #import <CoreGraphics/CoreGraphics.h>
 #import <IOKit/IOKitLib.h>
 #import <IOKit/hid/IOHIDManager.h>
-#import <IOKit/hid/IOHIDUserDevice.h>
+#import <IOKit/hidsystem/IOHIDUserDevice.h>
 #import <IOKit/hid/IOHIDLib.h>
 #import <IOKit/hidsystem/IOHIDLib.h>
+#include <mach/mach_time.h>
 #include <sys/sysctl.h>
 
 #define USB_VID 0x1209
