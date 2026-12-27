@@ -109,6 +109,14 @@ void hv_vm_set_cursor_style(int scale, int sharp);
    ts_ms is the touch sample's own clock in ms (see hv_xhci_touch). */
 void hv_vm_touch(int id, int phase, int x, int y, uint32_t ts_ms);
 void hv_vm_touch_frame(uint32_t ts_ms); /* commit one frame with every finger that moved */
+/* The touchscreen on the USB bus, in a machine made with one (hv_xhci_set_touchscreen before the machine is
+   made). hv_vm_ts_mode says what the guest takes it as (HV_TS_MODE_* in devices/xhci.h): nothing yet, a
+   pointer, or touches. A finger on the Mac's screen: phase 0 down, 1 move, 2 up; id a stable 1..15 per touch;
+   x, y 0..HV_TS_MAX across the screen from its top left. Nothing happens in a machine without one. */
+int hv_vm_ts_mode(void);
+void hv_vm_ts_touch(int id, int phase, int x, int y, uint32_t ts_ms);
+void hv_vm_ts_frame(uint32_t ts_ms);       /* commit one report with every finger that moved */
+void hv_vm_ts_release_all(uint32_t ts_ms); /* every finger is off it */
 void hv_vm_touch_button(int down); /* the pad's full press (a click) */
 void hv_vm_absolute_pointer(int px, int py, int buttons); /* 0..32767 absolute pointer, bitmask 0..2 */
 void hv_vm_absolute_cancel(void);

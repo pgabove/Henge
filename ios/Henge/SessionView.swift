@@ -936,6 +936,10 @@ struct SessionView: View {
         } else {
             henge_vm_set_display_mm(0, 0)
         }
+        // Settings > macOS Touchscreen: a USB touchscreen as big as the Mac's screen, after its size is set.
+        let macTouchscreen = UserDefaults.standard.bool(forKey: EngineTuning.macTouchscreenKey)
+        henge_vm_set_touchscreen(macTouchscreen ? 1 : 0)
+        HengeLog.log("session", "macOS touchscreen \(macTouchscreen ? "on" : "off")")
         HengeLog.log("session", "screen \(liveMac.screen.width)x\(liveMac.screen.height) retina \(liveMac.isRetina)")
         var configuredMac = liveMac
         if configuredMac.ensureHardwareIdentity() {

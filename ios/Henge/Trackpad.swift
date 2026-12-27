@@ -48,6 +48,12 @@ struct Trackpad: UIViewRepresentable {
         private let lightBuzz = UIImpactFeedbackGenerator(style: .light)
         private let mediumBuzz = UIImpactFeedbackGenerator(style: .medium)
         private var touchesLogged = 0
+        /// macOS's own touch (Settings > macOS Touchscreen): while macOS takes the USB touchscreen's
+        /// fingers, each touch on the Mac's picture goes to it as is, and the Sill engine steps aside.
+        private var nativeIDs: [ObjectIdentifier: Int32] = [:]
+        private var nativeActive = false
+        private var nativeHudShown = false
+        private var nativeLogged = 0
 
         var screenRect: CGRect = .zero
         var pointerSpeed: Double = 1.0
@@ -88,7 +94,77 @@ struct Trackpad: UIViewRepresentable {
             }
         }
 
+        // MARK: macOS touchscreen passthrough
+
+        /// Decided when the first finger comes down: fingers go to macOS's touchscreen when macOS asked for
+        /// them (or they are forced) and this surface covers the Mac's picture.
+        private func nativeWanted() -> Bool {
+            guard screenRect.width > 1, screenRect.height > 1 else { return false }
+            return henge_vm_ts_mode() == 2
+        }
+
+        private func nativePoint(_ touch: UITouch) -> (Int32, Int32) {
+            SillTouchEngine.absolutePoint(location: touch.location(in: self), in: screenRect, fallbackSize: bounds.size)
+        }
+
+        private func nativeBegan(_ touches: Set<UITouch>) {
+            for touch in touches where touch.type != .indirectPointer {
+                guard nativeIDs.count < 5 else { break }
+                let used = Set(nativeIDs.values)
+                guard let id = (1...15).map(Int32.init).first(where: { !used.contains($0) }) else { break }
+                nativeIDs[ObjectIdentifier(touch)] = id
+                if nativeIDs.count >= 4 && !nativeHudShown {
+                    // Four fingers: the toolbar, as in the Sill modes. macOS is told every finger lifted.
+                    nativeHudShown = true
+                    henge_vm_ts_release_all(SillTouchEngine.ms(touch.timestamp))
+                    if let onToggleHud { onToggleHud() } else { NotificationCenter.default.post(name: Trackpad.revealTap, object: nil) }
+                    return
+                }
+                if nativeHudShown { continue }
+                let (x, y) = nativePoint(touch)
+                henge_vm_ts_touch(id, 0, x, y, SillTouchEngine.ms(touch.timestamp))
+                if nativeLogged < 8 {
+                    nativeLogged += 1
+                    HengeLog.log("input", "touchscreen: finger \(id) down at \(x),\(y)")
+                }
+            }
+        }
+
+        private func nativeMoved(_ touches: Set<UITouch>, event: UIEvent?) {
+            guard !nativeHudShown else { return }
+            var any = false
+            for touch in touches {
+                guard let id = nativeIDs[ObjectIdentifier(touch)] else { continue }
+                let (x, y) = nativePoint(touch)
+                henge_vm_ts_touch(id, 1, x, y, SillTouchEngine.ms(touch.timestamp))
+                any = true
+            }
+            if any { henge_vm_ts_frame(SillTouchEngine.ms(event?.timestamp ?? ProcessInfo.processInfo.systemUptime)) }
+        }
+
+        private func nativeEnded(_ touches: Set<UITouch>) {
+            for touch in touches {
+                guard let id = nativeIDs.removeValue(forKey: ObjectIdentifier(touch)) else { continue }
+                if !nativeHudShown {
+                    let (x, y) = nativePoint(touch)
+                    henge_vm_ts_touch(id, 1, x, y, SillTouchEngine.ms(touch.timestamp))
+                    henge_vm_ts_touch(id, 2, x, y, SillTouchEngine.ms(touch.timestamp))
+                }
+            }
+            if nativeIDs.isEmpty {
+                nativeActive = false
+                nativeHudShown = false
+            }
+        }
+
         override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+            if !nativeActive && nativeIDs.isEmpty && engine.activeFingerCount == 0 && nativeWanted() {
+                nativeActive = true
+            }
+            if nativeActive {
+                nativeBegan(touches)
+                return
+            }
             let samples = makeSamples(touches)
             guard !samples.isEmpty else { return }
             flushPendingClickRelease()
@@ -111,6 +187,10 @@ struct Trackpad: UIViewRepresentable {
         }
 
         override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
+            if nativeActive {
+                nativeMoved(touches, event: event)
+                return
+            }
             let samples = makeSamples(touches)
             guard !samples.isEmpty else { return }
             let ts = event?.timestamp ?? samples[0].timestamp
@@ -138,6 +218,10 @@ struct Trackpad: UIViewRepresentable {
         }
 
         private func endTouches(_ touches: Set<UITouch>) {
+            if nativeActive {
+                nativeEnded(touches)
+                return
+            }
             let tokens = touches.compactMap { touch -> Int? in
                 guard touch.type != .indirectPointer else { return nil }
                 return ObjectIdentifier(touch).hashValue

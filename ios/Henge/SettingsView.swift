@@ -17,6 +17,8 @@ struct SettingsView: View {
     @AppStorage(HardwareMouse.reverseKey) private var reverseScrolling = false
     @AppStorage(HardwareMouse.scrollSpeedKey) private var scrollSpeed = 0.3
     @AppStorage(VolumeClicks.inputModeKey) private var inputMode = VolumeClicks.InputMode.touchscreen
+    @AppStorage(EngineTuning.macTouchscreenKey) private var macTouchscreen = false
+    @AppStorage(EngineTuning.macTouchscreenForceKey) private var macTouchscreenForce = false
     @AppStorage(VolumeClicks.modeKey) private var volumeMode = VolumeClicks.Mode.delayHold
     @AppStorage(VolumeClicks.swapKey) private var swapButtons = false
     @AppStorage(PhysicalMouseButtons.swapKey) private var swapMouseButtons = false
@@ -123,6 +125,17 @@ struct SettingsView: View {
                             .font(.footnote).foregroundStyle(.secondary)
                         Text(L10n.text("External Magic Keyboard or Bluetooth mice control the cursor directly. Cursor speed applies on next boot; scroll speed applies immediately."))
                             .font(.footnote).foregroundStyle(.secondary)
+                    }
+                    .listRowBackground(Desk.card)
+                    Section(L10n.text("macOS Touchscreen (Experimental)")) {
+                        Toggle(L10n.text("Give the Mac a Touchscreen"), isOn: $macTouchscreen)
+                        Text(L10n.text("Adds a USB touchscreen, the kind a touch monitor has, so macOS 27's own touch support can handle your fingers. When macOS asks the panel for touches, fingers on the Mac's screen go straight to macOS (tap, scroll, pinch, drag) and the Sill modes above step aside; four fingers still show the toolbar. Until then the Sill modes work as before. Applies the next time a Mac starts."))
+                            .font(.footnote).foregroundStyle(.secondary)
+                        if macTouchscreen {
+                            Toggle(L10n.text("Send Touches Even If macOS Doesn't Ask"), isOn: $macTouchscreenForce)
+                            Text(L10n.text("For testing. Sends fingers to macOS from the start instead of waiting for macOS to ask. If the Mac stops answering your fingers, turn this off and restart the Mac."))
+                                .font(.footnote).foregroundStyle(.secondary)
+                        }
                     }
                     .listRowBackground(Desk.card)
                 }

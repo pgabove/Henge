@@ -10,6 +10,10 @@ enum EngineTuning {
     static let fastFlushKey = "henge.perf.fastFlush"
     static let pCoreQosKey = "henge.perf.pCoreQos"
     static let compactJitMetadataKey = "henge.perf.compactJitMetadata"
+    /// Settings > macOS Touchscreen: the Mac gets a USB touchscreen (devices/xhci.c, port 5), and whether
+    /// its fingers go to macOS even when macOS has not asked the panel for them (HV_TS_MODE=touch).
+    static let macTouchscreenKey = "idream.macTouchscreen"
+    static let macTouchscreenForceKey = "idream.macTouchscreen.forceTouches"
 
     static let defaults: [String: String] = [
         // 60, not 120: every frame macOS draws is emulated and replayed, so 120 Hz
@@ -54,6 +58,11 @@ enum EngineTuning {
         if d.object(forKey: fastFlushKey) as? Bool == false { env["HV_FLUSH"] = "0" }
 #endif
         if d.bool(forKey: pCoreQosKey) { env["HV_QOS"] = "ui" }
+        if d.bool(forKey: macTouchscreenKey) && d.bool(forKey: macTouchscreenForceKey) {
+            env["HV_TS_MODE"] = "touch"
+        } else {
+            unsetenv("HV_TS_MODE")
+        }
         let docs = documents ?? FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
         // GPU command trace: on while Documents/trace-on exists (it is checked every frame, so it can be toggled live).
         env["HV_PVG_TRACE_FILE"] = docs.appendingPathComponent("trace-on").path
