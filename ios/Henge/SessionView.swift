@@ -402,7 +402,7 @@ struct SessionView: View {
                 Spacer()
                 tool("keyboard", L10n.text("Keyboard"), tint: Desk.text) { toggleSillKeyboard() }
                 Spacer()
-                pasteTool
+                pasteTool()
                 Spacer()
                 touchModeSwitch(onGlass: false)
                 Spacer()
@@ -466,14 +466,19 @@ struct SessionView: View {
             .font(.system(size: 15))
     }
 
-    /// The system's paste button: iOS asks no permission for it, as it would if the app read the clipboard itself.
-    private var pasteTool: some View {
-        PasteButton(payloadType: String.self) { texts in
-            if let text = texts.first { Sharing.paste(text) }
+    /// Paste: types the iPad's copied text at the Mac's cursor. A plain toolbar button like the others: the system's
+    /// PasteButton drew as a dark, dimmed circle on the toolbar that could not be seen at all (2026-12-27). Reading the
+    /// clipboard makes iPadOS ask once (Allow Paste); Settings > iDream > Paste from Other Apps can allow it for good.
+    private func pasteTool(tint: Color = Desk.text) -> some View {
+        tool("doc.on.clipboard", L10n.text("Paste"), tint: tint) {
+            guard let text = UIPasteboard.general.string, !text.isEmpty else {
+                HengeLog.log("ui", "paste: the iPad clipboard has no text")
+                UINotificationFeedbackGenerator().notificationOccurred(.warning)
+                return
+            }
+            HengeLog.log("ui", "paste: \(text.count) characters")
+            Sharing.paste(text)
         }
-        .labelStyle(.iconOnly)
-        .buttonBorderShape(.circle)
-        .tint(Desk.raised)
     }
 
     /// Hides the session's controls; four fingers bring them back.
@@ -556,7 +561,7 @@ struct SessionView: View {
             tool("keyboard", L10n.text("Keyboard"), tint: .white, highlighted: keyboard != .none) {
                 toggleSillKeyboard()
             }
-            pasteTool
+            pasteTool(tint: .white)
             touchModeSwitch(onGlass: true)
             tool(zoomed ? "minus.magnifyingglass" : "plus.magnifyingglass", zoomed ? L10n.text("Reset Zoom") : L10n.text("Zoom In"), tint: zoomed ? Desk.accentLight : .white) {
                 zoomed.toggle()
