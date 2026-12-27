@@ -308,6 +308,7 @@ int hv_vm_create(const HvVmConfig *c, char *err, size_t errlen) {
         cfg.mac_bt0[5] = (uint8_t)(mac[5] + 3);
     }
     if (c->installer) cfg.run_installer1 = cfg.run_installer2 = 1;
+    else if (c->recovery) cfg.boot_recovery = 1;
     if (getenv("HV_RUN_INSTALLER")) { /* experiment: "a,b" for the two installer words */
         unsigned a = 0, b2 = 0;
         sscanf(getenv("HV_RUN_INSTALLER"), "%u,%u", &a, &b2);
@@ -318,8 +319,9 @@ int hv_vm_create(const HvVmConfig *c, char *err, size_t errlen) {
     if (hv_vmapple_load_rom(&board, c->rom) != 0) return fail(err, errlen, "Cannot read the ROM (AVPBooter.vmapple2.bin).");
     hv_vmapple_reset_cpu(&board);
     hv_legacy_vmm_configure(&m);
-    hv_dt_fixup_set_identity(c->installer ? NULL : &id);
-    dt_fixup_on = !c->installer && hv_dt_fixup_start(board.ram, board.ram_size, VMAPPLE_MEM,
+    int stock_boot = c->installer || c->recovery; /* Recovery (Startup Security Utility, csrutil) must see authentic VM hardware, as the installer does */
+    hv_dt_fixup_set_identity(stock_boot ? NULL : &id);
+    dt_fixup_on = !stock_boot && hv_dt_fixup_start(board.ram, board.ram_size, VMAPPLE_MEM,
                                                      c->product_name && *c->product_name ? c->product_name : id.product_name,
                                                      c->model_id && *c->model_id ? c->model_id : id.model);
     if (dt_fixup_on) hv_dt_fixup_run();

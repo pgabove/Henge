@@ -233,7 +233,7 @@ static int boot_or_resume(const char *rom, const char *disk, const char *aux, ui
         snprintf(err, errlen, "Henge has no JIT region. Turn on JIT first.");
         return failed_start();
     }
-    HvVmConfig c = {.rom = rom, .disk = disk, .aux = aux, .ecid = ecid, .seed = seed, .ram_mb = ram_mb, .ncpus = cpus, .log = 1,
+    HvVmConfig c = {.rom = rom, .disk = disk, .aux = aux, .ecid = ecid, .seed = seed, .ram_mb = ram_mb, .ncpus = cpus, .log = 1, .recovery = recovery_boot,
                     .serial = identity_serial[0] ? identity_serial : NULL,
                     .model = identity_model[0] ? identity_model : NULL,
                     .soc_name = identity_soc[0] ? identity_soc : NULL,
@@ -243,11 +243,6 @@ static int boot_or_resume(const char *rom, const char *disk, const char *aux, ui
                     .has_mac_en0 = identity_has_mac,
                     .jit_rx = jit->rx_addr, .jit_rw = jit->rw_addr, .jit_bytes = jit->size};
     if (identity_has_mac) memcpy(c.mac_en0, identity_mac, 6);
-    if (recovery_boot) {
-        setenv("HV_CFG_POKE", "0x2c=0", 1);
-    } else {
-        unsetenv("HV_CFG_POKE");
-    }
     fprintf(stderr, "henge: booting with %d CPUs, %llu MB RAM, a %zu MB JIT region\n", cpus, (unsigned long long)ram_mb,
             jit->size >> 20);
     if (hv_vm_create(&c, err, errlen) != 0) return failed_start();

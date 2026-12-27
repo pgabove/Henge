@@ -703,7 +703,7 @@ struct SessionView: View {
                     if state == 1 {
                         Button(L10n.text("Reboot to Recovery"), role: .destructive) {
                             showDetails = false
-                            recoveryBootHops = 2
+                            recoveryBootHops = 1
                             let currentMac = runningMac ?? mac
                             InstantResume.forceStop(currentMac)
                         }
