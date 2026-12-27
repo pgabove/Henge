@@ -259,8 +259,20 @@ struct JITSetupFlow: View {
                 point(3, L10n.text("Keep LocalDevVPN connected until JIT is enabled."))
             }
             .padding(16).hengeCard()
+            VStack(alignment: .leading, spacing: 14) {
+                Text(L10n.text("Or use Clash Mi instead of LocalDevVPN")).font(.system(size: 15, weight: .semibold))
+                point(1, L10n.format("Install [Clash Mi](%@) from the App Store.", String(describing: ClashMi.appStore.absoluteString)),
+                      done: ClashMi.isInstalled)
+                point(2, L10n.text("Tap **Import Loopback Profile** once, and save loopback.yaml in Clash Mi."))
+                point(3, L10n.text("In Clash Mi, select loopback.yaml and turn the VPN on, then switch back to iDream. With Clash Mi installed, iDream opens it instead of LocalDevVPN; you can delete LocalDevVPN."))
+                if ClashMi.isInstalled {
+                    Button(L10n.text("Import Loopback Profile")) { ClashMi.installProfile() }
+                        .font(.system(size: 14, weight: .semibold))
+                }
+            }
+            .padding(16).hengeCard()
         } actions: {
-            Button(L10n.text(LocalDevVPN.actionTitle)) { LocalDevVPN.open() }
+            Button(L10n.text(LoopbackVPN.actionTitle)) { LoopbackVPN.open() }
                 .buttonStyle(PrimaryButtonStyle())
             Button(L10n.text("Connected, Continue")) { path.append(.enable) }
                 .font(.system(size: 15, weight: .medium))
@@ -275,7 +287,7 @@ struct JITSetupFlow: View {
         page(symbol: "bolt.badge.checkmark", title: L10n.text("Enable JIT"),
              subtitle: L10n.text("First-time setup downloads and mounts Apple's Developer Disk Image, which may take about 1 minute.")) {
             VStack(alignment: .leading, spacing: 14) {
-                point(1, L10n.text("Tap **Check Environment** to verify LocalDevVPN and the Developer Disk Image."),
+                point(1, L10n.text("Tap **Check Environment** to verify the loopback VPN (LocalDevVPN or Clash Mi) and the Developer Disk Image."),
                       done: jit.prepared || attached)
                 point(2, L10n.text("Tap **Enable JIT**; once the helper attaches, you can start your Mac."), done: attached)
             }
@@ -300,7 +312,7 @@ struct JITSetupFlow: View {
                         .font(.system(size: 14, weight: .semibold))
                     }
                     if jit.advice?.actions.contains(.connectLocalDevVPN) == true {
-                        Button(L10n.text(LocalDevVPN.actionTitle)) { LocalDevVPN.open() }
+                        Button(L10n.text(LoopbackVPN.actionTitle)) { LoopbackVPN.open() }
                             .font(.system(size: 14, weight: .semibold))
                     }
                 }

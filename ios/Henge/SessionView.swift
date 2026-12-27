@@ -747,6 +747,24 @@ struct SessionView: View {
                 }
                 Section(L10n.text("Terminal Commands")) {
                     Button {
+                        UIPasteboard.general.string = MacTimeZone.command
+                        copiedTerminalTag = "timezone"
+                    } label: {
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(copiedTerminalTag == "timezone" ? L10n.text("Copied: Match iPad Time Zone") : L10n.text("Match iPad Time Zone"))
+                                    .font(.system(size: 15, weight: .medium))
+                                Text(L10n.format("Sets macOS to %@ (this iPad's time zone) and stops it guessing from location. Paste in Terminal and press Return.", MacTimeZone.identifier))
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Image(systemName: copiedTerminalTag == "timezone" ? "checkmark.circle.fill" : "doc.on.doc")
+                                .foregroundStyle(copiedTerminalTag == "timezone" ? Color.green : Color.accentColor)
+                        }
+                    }
+
+                    Button {
                         UIPasteboard.general.string = "sudo defaults write /Library/Preferences/com.apple.SoftwareUpdate AutomaticCheckEnabled -bool false; sudo defaults write /Library/Preferences/com.apple.SoftwareUpdate AutomaticDownload -bool false; sudo defaults write /Library/Preferences/com.apple.SoftwareUpdate AutomaticallyInstallMacOSUpdates -bool false; sudo defaults write /Library/Preferences/com.apple.SoftwareUpdate ConfigDataInstall -bool false; sudo defaults write /Library/Preferences/com.apple.SoftwareUpdate CriticalUpdateInstall -bool false; sudo defaults write /Library/Preferences/com.apple.commerce AutoUpdate -bool false; echo \"Auto-updates disabled\""
                         copiedTerminalTag = "updates"
                     } label: {
@@ -1115,5 +1133,24 @@ struct SessionView: View {
         let currentMac = runningMac ?? mac
         MacPreview.saveNow(for: currentMac)
         InstantResume.forceStop(currentMac)
+    }
+}
+
+/// The Mac inside iDream has no Wi-Fi to find where it is, so macOS's automatic time zone falls back to Cupertino
+/// (Pacific). This command sets the iPad's own time zone and turns the automatic one off. Setting it needs the Mac's
+/// password, so it is a command for Terminal and not something the sharing helper (a user agent) can do itself.
+enum MacTimeZone {
+    /// The iPad's time zone, e.g. America/New_York; anything that is not a plain zone name falls back to UTC.
+    static var identifier: String {
+        let id = TimeZone.current.identifier
+        let allowed = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_/+-")
+        return !id.isEmpty && id.unicodeScalars.allSatisfy(allowed.contains) ? id : "UTC"
+    }
+
+    static var command: String {
+        let id = identifier
+        return "sudo defaults write /Library/Preferences/com.apple.timezone.auto Active -bool false; " +
+            "sudo systemsetup -settimezone \(id) 2>/dev/null || sudo ln -sf /var/db/timezone/zoneinfo/\(id) /etc/localtime; " +
+            "echo \"Time zone: $(readlink /etc/localtime)\"; date"
     }
 }

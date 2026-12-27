@@ -166,7 +166,7 @@ final class JITCoordinator: ObservableObject {
         if awaitingVPN {
             awaitingVPN = false
             guard !JITBootstrap.ready else { return }
-            log("back from LocalDevVPN (\(LocalDevVPN.isConnected ? "connected" : "not connected")): turning JIT on with built-in StikJIT")
+            log("back from \(LoopbackVPN.name) (\(LoopbackVPN.isConnected ? "connected" : "not connected")): turning JIT on with built-in StikJIT")
             method = .builtIn
             enable()
             return
@@ -188,10 +188,10 @@ final class JITCoordinator: ObservableObject {
         }
         // The helper reaches this device through LocalDevVPN. When it is not connected, connect it first: LocalDevVPN
         // connects and comes back (henge://), and the return to the foreground goes on above.
-        if LocalDevVPN.isInstalled, !LocalDevVPN.isConnected {
-            log("JIT at launch: LocalDevVPN is not connected; opening it to connect")
+        if LoopbackVPN.isInstalled, !LoopbackVPN.isConnected {
+            log("JIT at launch: no loopback VPN is connected; opening \(LoopbackVPN.name) to connect")
             awaitingVPN = true
-            LocalDevVPN.open()
+            LoopbackVPN.open()
             return
         }
         log("turning JIT on at launch with built-in StikJIT")
@@ -329,7 +329,7 @@ final class JITCoordinator: ObservableObject {
         error = nil
         connectionProblem = nil
         advice = nil
-        if attempt == 1 { status = "Checking LocalDevVPN and Developer Disk Image…" }
+        if attempt == 1 { status = "Checking the loopback VPN and Developer Disk Image…" }
         RemotePairingPortDiscovery.resolve { port in
             HengeBuiltInJIT.send(.prepare(pairingData: pairing, rsdPort: port)) { [weak self] result in
                 guard let self else { return }
@@ -395,7 +395,7 @@ final class JITCoordinator: ObservableObject {
                 started: { [weak self] in
                     if attempt == 1 { self?.status = "Waiting for JIT helper to attach…" }
                     readiness = Self.waitForDebugger { attached in
-                        finish(attached ? nil : "The JIT helper did not attach within 90 seconds. Make sure LocalDevVPN is connected and try again.")
+                        finish(attached ? nil : "The JIT helper did not attach within 90 seconds. Make sure LocalDevVPN or Clash Mi is connected and try again.")
                     }
                 },
                 completion: { [weak self] result in
@@ -505,9 +505,13 @@ enum LocalDevVPN {
 
     static var isInstalled: Bool { UIApplication.shared.canOpenURL(URL(string: "localdevvpn://")!) }
 
-    /// Whether its tunnel is up: a tunnel interface that is up with an address in 10.7.0.0/16 (LocalDevVPN's own is
-    /// 10.7.1.1), the network it routes to reach this device at 10.7.0.1, StikJIT's default device address.
-    static var isConnected: Bool {
+    /// Whether a loopback VPN is up. LocalDevVPN's tunnel has an address in 10.7.0.0/16 (its own is 10.7.1.1); Clash Mi's
+    /// (with StikDebug's loopback.yaml) has another address but routes 10.7.0.1 back to this device all the same. So, as
+    /// StikDebug checks it: any tunnel interface that is up with an IPv4 address.
+    static var isConnected: Bool { LoopbackVPN.isConnected }
+
+    /// LocalDevVPN's own tunnel, as this check was before Clash Mi.
+    static var isLocalDevVPNTunnelUp: Bool {
         var list: UnsafeMutablePointer<ifaddrs>?
         guard getifaddrs(&list) == 0, let first = list else { return false }
         defer { freeifaddrs(list) }
@@ -528,6 +532,59 @@ enum LocalDevVPN {
         let installed = isInstalled
         HengeLog.log("jit", "LocalDevVPN \(installed ? "connect" : "app-store")")
         UIApplication.shared.open(installed ? connect : appStore)
+    }
+}
+
+/// Clash Mi (App Store), with StikDebug's loopback.yaml profile: a loopback VPN in place of LocalDevVPN, routing
+/// 10.7.0.1 back to this device, which is all Built-in StikJIT needs. It does not come back to iDream by itself after
+/// connecting: the person switches back, and JIT at launch goes on when iDream returns to the foreground.
+enum ClashMi {
+    static let appStore = URL(string: "https://apps.apple.com/app/clash-mi/id6744321968")!
+    static let connect = URL(string: "clashmi://connect")!
+    /// Imports StikDebug's loopback.yaml (tun on, 10.7.0.1 looped back, everything else direct) into Clash Mi.
+    static let importProfile = URL(string: "clashmi://install-config?url=https%3A%2F%2Fraw.githubusercontent.com%2FStikDebug%2FStikDebug%2Frefs%2Fheads%2Fmain%2Floopback.yaml&name=loopback.yaml")!
+
+    static var isInstalled: Bool { UIApplication.shared.canOpenURL(URL(string: "clashmi://")!) }
+
+    @MainActor static func open() {
+        let installed = isInstalled
+        HengeLog.log("jit", "Clash Mi \(installed ? "connect" : "app-store")")
+        UIApplication.shared.open(installed ? connect : appStore)
+    }
+
+    @MainActor static func installProfile() {
+        HengeLog.log("jit", "Clash Mi: import loopback.yaml")
+        UIApplication.shared.open(importProfile)
+    }
+}
+
+/// The loopback VPN Built-in StikJIT reaches this device through: Clash Mi when it is installed, else LocalDevVPN.
+enum LoopbackVPN {
+    static var isInstalled: Bool { ClashMi.isInstalled || LocalDevVPN.isInstalled }
+
+    /// Any tunnel interface that is up with an IPv4 address (LocalDevVPN, Clash Mi, or another loopback VPN).
+    static var isConnected: Bool {
+        var list: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&list) == 0, let first = list else { return false }
+        defer { freeifaddrs(list) }
+        for p in sequence(first: first, next: { $0.pointee.ifa_next }) {
+            let ifa = p.pointee
+            guard (ifa.ifa_flags & UInt32(IFF_UP)) != 0, let sa = ifa.ifa_addr, sa.pointee.sa_family == UInt8(AF_INET),
+                  String(cString: ifa.ifa_name).hasPrefix("utun") else { continue }
+            HengeLog.log("jit", "loopback VPN tunnel on \(String(cString: ifa.ifa_name))")
+            return true
+        }
+        return false
+    }
+
+    static var name: String { ClashMi.isInstalled ? "Clash Mi" : "LocalDevVPN" }
+    static var actionTitle: String {
+        if ClashMi.isInstalled { return "Connect Clash Mi" }
+        return LocalDevVPN.actionTitle
+    }
+
+    @MainActor static func open() {
+        if ClashMi.isInstalled { ClashMi.open() } else { LocalDevVPN.open() }
     }
 }
 

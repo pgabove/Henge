@@ -72,7 +72,7 @@ enum JITNetworkAdvice {
                 actions: [.pairAgain, .connectLocalDevVPN])
         }
         guard situation == .cellularOnly else {
-            return JITAdvice(message: "iDream could not connect to this device. Turn on LocalDevVPN first and try again.",
+            return JITAdvice(message: "iDream could not connect to this device. Turn on LocalDevVPN or Clash Mi (loopback.yaml) first and try again.",
                              actions: [.connectLocalDevVPN])
         }
         return JITAdvice(

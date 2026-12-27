@@ -75,7 +75,7 @@ struct SettingsView: View {
                     Button(L10n.text("Configure JIT")) { jit.showSetup = true }
                     Toggle(L10n.text("Auto-enable JIT on launch"), isOn: $jitAtLaunch)
                     if jitAtLaunch {
-                        Text(L10n.text("If LocalDevVPN is disconnected, iDream will open it to connect and return automatically."))
+                        Text(L10n.text("If no loopback VPN is connected, iDream opens Clash Mi (when installed) or LocalDevVPN to connect. LocalDevVPN returns to iDream by itself; from Clash Mi, switch back once it is on."))
                             .font(.footnote).foregroundStyle(.secondary)
                     }
                     LabeledContent(L10n.text("Code Cache Reservation"), value: L10n.format("%@ MB (allocated per launch)", String(describing: JITBootstrap.jitBytes >> 20)))
