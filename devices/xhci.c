@@ -1759,7 +1759,11 @@ static void abs_enqueue(HvXhci *x, const uint8_t report[5]) {
     uint32_t tail = x->abs_tail;
     if (report[0] == 1 && tail != x->abs_head) {
         uint8_t *prev = x->abs_reports[(tail - 1) % HV_XHCI_REPORTS];
-        if (prev[0] == 1 && prev[1] == report[1]) {
+        /* Only a move gives way to a newer move. A report in which a button changed keeps its place: a drag's
+           press and its first move come together, and the press belongs where it was made. The report before
+           that one is still in the ring, read or not (all zero: nothing was ever sent, so no button is down). */
+        const uint8_t *before = x->abs_reports[(tail - 2) % HV_XHCI_REPORTS];
+        if (prev[0] == 1 && prev[1] == report[1] && before[0] != 2 && before[1] == prev[1]) {
             memcpy(prev, report, 5);
             memcpy(x->abs_state, report, 5);
             return;
@@ -1855,8 +1859,16 @@ int hv_xhci_camera_push(HvXhci *x, const uint8_t *jpeg, uint32_t len) {
 /* ---- the touchscreen's reports ---- */
 
 /* The current state as report 1: the contacts in use first, the rest zero. Returns how many it holds. */
+/* macOS 27 has two habits here that Windows has not (both found by the Virtual Touch project):
+    - The Dock and Mission Control take only touches that belong to a hand, and its driver makes a hand only of a
+      report with a contact that is in range without touching. So one more contact goes with the fingers while any
+      touches: it is never down, so it never becomes a touch itself.
+    - It reads a contact slot of zeros past the contact count as "finger 0 lifted", which stops a gesture half way.
+      So the slots not in use carry identifiers no finger has. */
+#define TS_HAND_ID 15
+#define TS_SPARE_ID 10
 static int ts_build_report(HvXhci *x, uint8_t *out) {
-    int n = 0;
+    int n = 0, touching = 0;
     memset(out, 0, HV_TS_REPORT_LEN);
     out[0] = 0x01;
     for (int i = 0; i < HV_TS_FINGERS; i++) {
@@ -1867,7 +1879,15 @@ static int ts_build_report(HvXhci *x, uint8_t *out) {
         b[1] = (uint8_t)c->id;
         b[2] = (uint8_t)c->x, b[3] = (uint8_t)(c->x >> 8);
         b[4] = (uint8_t)c->y, b[5] = (uint8_t)(c->y >> 8);
+        touching |= c->down;
     }
+    if (n > 0 && n < HV_TS_FINGERS) { /* the hand, where the first finger is; out of range in a touch's last report */
+        uint8_t *b = out + 1 + 6 * n++;
+        b[0] = touching ? 0x06 : 0x04;
+        b[1] = TS_HAND_ID;
+        memcpy(b + 2, out + 1 + 2, 4);
+    }
+    for (int i = n; i < HV_TS_FINGERS; i++) out[1 + 6 * i + 1] = (uint8_t)(TS_SPARE_ID + (i - n));
     out[1 + 6 * HV_TS_FINGERS] = (uint8_t)x->ts_scan;
     out[2 + 6 * HV_TS_FINGERS] = (uint8_t)(x->ts_scan >> 8);
     out[3 + 6 * HV_TS_FINGERS] = (uint8_t)n;
@@ -1977,6 +1997,16 @@ void hv_xhci_ts_pointer(HvXhci *x, int px, int py, int buttons) {
 int hv_xhci_ts_mode(HvXhci *x) {
     if (!x || !x->ts_present || !ts_configured(x)) return HV_TS_MODE_NONE;
     return x->ts_touches ? HV_TS_MODE_TOUCH : HV_TS_MODE_POINTER;
+}
+
+void hv_xhci_ts_force_touch(HvXhci *x, int on) {
+    if (!x || !x->ts_present) return;
+    if (!on) hv_xhci_ts_release_all(x, 0); /* nothing stays down when the fingers go elsewhere */
+    pthread_mutex_lock(&x->mu);
+    x->ts_mode_fixed = on != 0;
+    x->ts_touches = on != 0;
+    pthread_mutex_unlock(&x->mu);
+    fprintf(stderr, "hengevm: xhci: touchscreen: fingers %s\n", on ? "go to macOS as touches" : "stay with iDream");
 }
 
 void hv_xhci_ts_touch(HvXhci *x, int id, int phase, int px, int py, uint32_t ts_ms) {

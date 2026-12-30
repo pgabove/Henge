@@ -650,58 +650,9 @@ static const char install_script[] =
     "</dict></plist>\n"
     "EOF\n"
     "launchctl bootstrap \"gui/$(id -u)\" \"$P\" || launchctl kickstart -k \"gui/$(id -u)/com.henge.agent\" 2>/dev/null || true\n"
-    "T=\"$HOME/Library/LaunchAgents/com.idream.touch.plist\"\n"
-    "launchctl bootout \"gui/$(id -u)/com.idream.touch\" 2>/dev/null || true\n"
-    "killall idream-touch 2>/dev/null || true\n"
-    "if curl -fsS http://" HV_SHARE_ADDR "/.idream/touch -o \"$D/idream-touch.gz\" && gunzip -f \"$D/idream-touch.gz\"; then\n"
-    "chmod 755 \"$D/idream-touch\"\n"
-    "cat > \"$T\" <<EOF\n"
-    "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
-    "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n"
-    "<plist version=\"1.0\"><dict>\n"
-    "<key>Label</key><string>com.idream.touch</string>\n"
-    "<key>ProgramArguments</key><array><string>$D/idream-touch</string></array>\n"
-    "<key>RunAtLoad</key><true/><key>KeepAlive</key><true/><key>ThrottleInterval</key><integer>30</integer>\n"
-    "<key>LimitLoadToSessionType</key><string>Aqua</string>\n"
-    "<key>ProcessType</key><string>Interactive</string>\n"
-    "</dict></plist>\n"
-    "EOF\n"
-    "launchctl bootstrap \"gui/$(id -u)\" \"$T\" || launchctl kickstart -k \"gui/$(id -u)/com.idream.touch\" 2>/dev/null || true\n"
-    "echo \"Native touch helper: $D/idream-touch (log: ~/Library/Logs/idream-touch.log)\"\n"
-    "else rm -f \"$D/idream-touch.gz\"; fi\n"
-    "echo 'iDream is set up. Shared folder: ~/iDream (log: ~/Library/Logs/henge-agent.log)'\n"
-    "echo 'For native touch (second route), also run:  curl -s http://" HV_SHARE_ADDR "/.idream/touchmode-install | sudo sh'\n";
-
-/* What "curl -s http://10.0.2.4/.idream/touchmode-install | sudo sh" runs in macOS, as root.
-   Installs tools/idream-touchmode.m as a root LaunchDaemon: it needs root to open an Admin
-   IOHIDEventSystemClient and set InputDetectionMode=0 on iDream's enumerated USB digitizer. */
-static const char touchmode_install_script[] =
-    "#!/bin/sh\n"
-    "if [ \"$(id -u)\" != 0 ]; then echo 'Run this with sudo: curl -s http://" HV_SHARE_ADDR "/.idream/touchmode-install | sudo sh'; exit 1; fi\n"
-    "D=\"/Library/Application Support/iDream\"\n"
-    "P=\"/Library/LaunchDaemons/com.idream.touchmode.plist\"\n"
-    "mkdir -p \"$D\"\n"
-    "launchctl bootout system/com.idream.touchmode 2>/dev/null || true\n"
-    "killall idream-touchmode 2>/dev/null || true\n"
-    "if curl -fsS http://" HV_SHARE_ADDR "/.idream/touchmode -o \"$D/idream-touchmode.gz\" && gunzip -f \"$D/idream-touchmode.gz\"; then\n"
-    "chmod 755 \"$D/idream-touchmode\"\n"
-    "chown root:wheel \"$D/idream-touchmode\"\n"
-    "cat > \"$P\" <<EOF\n"
-    "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
-    "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n"
-    "<plist version=\"1.0\"><dict>\n"
-    "<key>Label</key><string>com.idream.touchmode</string>\n"
-    "<key>ProgramArguments</key><array><string>$D/idream-touchmode</string></array>\n"
-    "<key>RunAtLoad</key><true/><key>KeepAlive</key><true/><key>ThrottleInterval</key><integer>10</integer>\n"
-    "<key>StandardErrorPath</key><string>/var/log/idream-touchmode.log</string>\n"
-    "<key>StandardOutPath</key><string>/var/log/idream-touchmode.log</string>\n"
-    "</dict></plist>\n"
-    "EOF\n"
-    "chown root:wheel \"$P\"\n"
-    "launchctl bootstrap system \"$P\" || launchctl kickstart -k system/com.idream.touchmode 2>/dev/null || true\n"
-    "echo 'Touch-mode daemon installed. Log: /var/log/idream-touchmode.log'\n"
-    "echo 'Watch it:  tail -f /var/log/idream-touchmode.log'\n"
-    "else rm -f \"$D/idream-touchmode.gz\"; echo 'Could not reach iDream to fetch the helper.'; exit 1; fi\n";
+    "launchctl bootout \"gui/$(id -u)/com.idream.touch\" 2>/dev/null || true\n" /* a touch helper of older builds */
+    "rm -f \"$HOME/Library/LaunchAgents/com.idream.touch.plist\" \"$D/idream-touch\" \"$D/idream-touch.gz\"\n"
+    "echo 'iDream is set up. Shared folder: ~/iDream (log: ~/Library/Logs/henge-agent.log)'\n";
 
 /* What "curl -s http://10.0.2.4/.henge/lighten | sh" runs in macOS: less background work and drawing, for a Mac
    whose CPUs are emulated: less animation and drawing, and the system part (update checks, Time Machine) with the
@@ -773,23 +724,13 @@ static int serve_file(Conn *c, Request *r, const char *path) {
 
 static int serve_agent(Conn *c, Request *r) { return serve_file(c, r, agent_path); }
 
-/* The native-touch helper (tools/idream-touch.m) sits beside the agent in the app. */
-static int serve_touch_helper(Conn *c, Request *r) {
+/* The native touch setup (tools/native-touch.sh, run with sudo in macOS) sits beside the agent in the app. */
+static int serve_native_touch(Conn *c, Request *r) {
     char path[PATH_MAX];
     path[0] = 0;
     const char *slash = strrchr(agent_path, '/');
     if (slash && (size_t)(slash - agent_path) + 20 < sizeof path)
-        snprintf(path, sizeof path, "%.*s/idream-touch.gz", (int)(slash - agent_path), agent_path);
-    return serve_file(c, r, path);
-}
-
-/* The touch-mode enabler (tools/idream-touchmode.m) sits beside the agent too. */
-static int serve_touchmode_helper(Conn *c, Request *r) {
-    char path[PATH_MAX];
-    path[0] = 0;
-    const char *slash = strrchr(agent_path, '/');
-    if (slash && (size_t)(slash - agent_path) + 24 < sizeof path)
-        snprintf(path, sizeof path, "%.*s/idream-touchmode.gz", (int)(slash - agent_path), agent_path);
+        snprintf(path, sizeof path, "%.*s/native-touch.sh", (int)(slash - agent_path), agent_path);
     return serve_file(c, r, path);
 }
 
@@ -875,13 +816,8 @@ static int serve_henge(Conn *c, Request *r, size_t prefix_len) {
         const char *s = what[0] == 'l' ? lighten_script : unlighten_script;
         return respond(c, r, 200, "OK", "Content-Type: text/plain\r\n", s, strlen(s));
     }
-    if (!strcmp(what, "touchmode-install") && !strcmp(r->method, "GET")) {
-        if (body_discard(c, r) != 0) return -1;
-        return respond(c, r, 200, "OK", "Content-Type: text/plain\r\n", touchmode_install_script, sizeof touchmode_install_script - 1);
-    }
     if (!strcmp(what, "agent") && !strcmp(r->method, "GET")) return serve_agent(c, r);
-    if (!strcmp(what, "touch") && !strcmp(r->method, "GET")) return serve_touch_helper(c, r);
-    if (!strcmp(what, "touchmode") && !strcmp(r->method, "GET")) return serve_touchmode_helper(c, r);
+    if (!strcmp(what, "native-touch") && !strcmp(r->method, "GET")) return serve_native_touch(c, r);
     int is_idream = (prefix_len == 9);
     if (!strcmp(what, "clipboard") && !strcmp(r->method, "GET")) return clipboard_get(c, r, is_idream);
     if (!strcmp(what, "clipboard") && !strcmp(r->method, "PUT")) return clipboard_put(c, r, is_idream);

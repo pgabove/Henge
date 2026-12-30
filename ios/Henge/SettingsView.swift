@@ -107,10 +107,15 @@ struct SettingsView: View {
                         Picker(L10n.text("Touch Gesture Mode (Sill)"), selection: $sillTouchMode) {
                             Text(L10n.text("Sill Multi-Touch Trackpad")).tag(TrackpadTouchMode.trackpad.rawValue)
                             Text(L10n.text("Direct Touch Pointer")).tag(TrackpadTouchMode.directPointer.rawValue)
+                            Text(L10n.text("Touchscreen Style")).tag(TrackpadTouchMode.touchscreen.rawValue)
                         }
                         .pickerStyle(.segmented)
                         Text(L10n.text("Four-finger tap shows/hides the toolbar. Sill Trackpad supports two-finger scroll/zoom and three-finger drag; Direct Pointer moves the cursor with one finger and scrolls with two."))
                             .font(.footnote).foregroundStyle(.secondary)
+                        if sillTouchMode == TrackpadTouchMode.touchscreen.rawValue {
+                            Text(L10n.text("Touchscreen Style works the Mac's picture like a touchscreen. Tap to click where you touch, and drag one finger to scroll what is under it. Touch and hold, then lift for a right-click, or move to drag and select. Two fingers pinch, rotate, and scroll there; three-finger swipes go to macOS. If the content runs ahead of your finger or lags behind it, adjust Scroll Speed. Keep natural scrolling on in macOS; the Natural Scrolling switch below does not change this style. If touches do nothing, turn off Native Touch under macOS Touchscreen."))
+                                .font(.footnote).foregroundStyle(.secondary)
+                        }
                         VStack(alignment: .leading, spacing: 4) {
                             Text(L10n.text("Cursor Speed"))
                             Slider(value: $mouseSpeed, in: 0.5...3)
@@ -133,7 +138,7 @@ struct SettingsView: View {
                             .font(.footnote).foregroundStyle(.secondary)
                         if macTouchscreen {
                             Toggle(L10n.text("Native Touch (Touchscreen MacBook Pro Style)"), isOn: $macTouchscreenForce)
-                            Text(L10n.text("Fingers go to macOS as real touches, the way the touchscreen MacBook Pro gets them: tap, scroll, pinch, long press, and the Dock and Mission Control. macOS 27 only takes a touchscreen tagged with its display, so the iDream touch helper inside macOS does that. Set it up once: run the iDream setup command in Terminal again, then allow idream-touch under Privacy & Security (Input Monitoring, and System & App Protection Override). Without the helper running, touches do nothing: turn this off to get the Sill modes back. Applies the next time a Mac starts."))
+                            Text(L10n.text("Fingers go to macOS as real touches, the way the touchscreen MacBook Pro gets them: tap, scroll, pinch, long press, and the Dock and Mission Control. macOS 27 only takes a touchscreen tagged with its display, so set that up once inside macOS: Details > Terminal Commands > Set Up Native Touch. Without it, touches do nothing. You can turn this on and off while a Mac runs, under Details."))
                                 .font(.footnote).foregroundStyle(.secondary)
                         }
                     }

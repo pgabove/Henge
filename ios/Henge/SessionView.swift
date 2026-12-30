@@ -49,6 +49,7 @@ struct SessionView: View {
     @AppStorage("henge.controls.hintsShown") private var revealHintsShown = 0
     @State private var pointerRefused = false
     @AppStorage(VolumeClicks.inputModeKey) private var inputMode = VolumeClicks.InputMode.touchscreen
+    @AppStorage(EngineTuning.macTouchscreenForceKey) private var nativeTouch = false
     @AppStorage(VolumeClicks.modeKey) private var volumeMode = VolumeClicks.Mode.delayHold
     /// Once per install: macOS's moving wallpapers and aerial screen saver are video, decoded by the emulated
     /// CPUs (a phone ran about 30% faster with a still one).
@@ -66,6 +67,22 @@ struct SessionView: View {
 
     private var touchMode: TrackpadTouchMode {
         TrackpadTouchMode(rawValue: touchModeRaw) ?? .trackpad
+    }
+
+    /// The pad below an upright Mac has no picture to touch: in Touchscreen Style it is the trackpad.
+    private var padTouchMode: TrackpadTouchMode {
+        touchMode == .touchscreen ? .trackpad : touchMode
+    }
+
+    /// The Mac has its menu bar and Dock at the edges: in Touchscreen Style a finger there is the Mac's first, and
+    /// iPadOS's with a second swipe.
+    private var macEdges: Edge.Set {
+        touchMode == .touchscreen ? .all : []
+    }
+
+    /// The width of the Mac's screen in its own points (a Retina screen has two pixels to one).
+    private var macPointsWide: CGFloat {
+        CGFloat(mac.screen.width) / (mac.isRetina ? 2 : 1)
     }
 
     private var systemIMEBinding: Binding<Bool> {
@@ -147,6 +164,7 @@ struct SessionView: View {
                     Trackpad(
                         touchMode: touchMode,
                         screenRect: layout.screen.offsetBy(dx: -layout.touch.minX, dy: -layout.touch.minY),
+                        macPointsWide: macPointsWide,
                         pointerSpeed: mouseSpeed,
                         scrollSpeed: scrollSpeed,
                         reverseScrolling: reverseScrolling,
@@ -252,6 +270,7 @@ struct SessionView: View {
         }
         .statusBarHidden(zoomed || Device.isPad)
         .persistentSystemOverlays(.hidden)
+        .defersSystemGestures(on: macEdges)
         .sheet(isPresented: $showDetails) { details }
         .confirmationDialog(L10n.format("Force shut down \"%@\"?", String(describing: mac.name)), isPresented: $confirmStop, titleVisibility: .visible) {
             Button(L10n.text("Force Shut Down"), role: .destructive) { finish() }
@@ -427,14 +446,14 @@ struct SessionView: View {
         return VStack(spacing: 0) {
             ZStack {
                 Trackpad(
-                    touchMode: touchMode,
+                    touchMode: padTouchMode,
                     pointerSpeed: mouseSpeed,
                     scrollSpeed: scrollSpeed,
                     reverseScrolling: reverseScrolling,
                     onToggleHud: toggleControlsFromGesture
                 )
                 if compact {
-                    Text(touchMode == .trackpad ? L10n.text("Sill Trackpad") : L10n.text("Direct Touch"))
+                    Text(padTouchMode == .trackpad ? L10n.text("Sill Trackpad") : L10n.text("Direct Touch"))
                         .font(.system(size: 14)).foregroundStyle(Desk.faint).allowsHitTesting(false)
                 } else {
                     VStack(spacing: 6) {
@@ -498,6 +517,7 @@ struct SessionView: View {
     private func selectTouchMode(_ mode: TrackpadTouchMode) {
         guard touchMode != mode else { return }
         touchModeRaw = mode.rawValue
+        HengeLog.log("input", "touch mode: \(mode.rawValue)")
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
     }
 
@@ -515,6 +535,14 @@ struct SessionView: View {
                 label: "Direct Touch Pointer",
                 onGlass: onGlass
             )
+            if Device.isPad {
+                modeSegment(
+                    mode: .touchscreen,
+                    symbol: "hand.tap",
+                    label: "Touchscreen Style",
+                    onGlass: onGlass
+                )
+            }
         }
         .padding(3)
         .background(onGlass ? Color.white.opacity(0.12) : Desk.raised, in: Capsule())
@@ -745,7 +773,36 @@ struct SessionView: View {
                     Text(L10n.text("macOS provides low-resolution cursor bitmaps; 1× looks sharpest on iPad. Scroll speed applies immediately."))
                         .font(.footnote).foregroundStyle(.secondary)
                 }
+                if henge_vm_ts_mode() != 0 {
+                    Section(L10n.text("macOS Touchscreen (Experimental)")) {
+                        Toggle(L10n.text("Native Touch (Touchscreen MacBook Pro Style)"), isOn: $nativeTouch)
+                            .onChange(of: nativeTouch) { on in
+                                henge_vm_ts_force_touch(on ? 1 : 0)
+                                HengeLog.log("input", "native touch \(on ? "on" : "off")")
+                            }
+                        Text(L10n.text("On: fingers go to macOS as real touches. Set Up Native Touch below comes first, once. If touches do nothing, tap four fingers for the toolbar and turn this off here. Applies at once."))
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
+                }
                 Section(L10n.text("Terminal Commands")) {
+                    Button {
+                        UIPasteboard.general.string = "curl -fsS http://10.0.2.4/.idream/native-touch -o /tmp/native-touch.sh && sudo sh /tmp/native-touch.sh"
+                        copiedTerminalTag = "touch"
+                    } label: {
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(copiedTerminalTag == "touch" ? L10n.text("Copied: Set Up Native Touch") : L10n.text("Set Up Native Touch"))
+                                    .font(.system(size: 15, weight: .medium))
+                                Text(L10n.text("Ties iDream's touchscreen to the Mac's screen, with macOS's own tools. Paste in Terminal and press Return."))
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Image(systemName: copiedTerminalTag == "touch" ? "checkmark.circle.fill" : "doc.on.doc")
+                                .foregroundStyle(copiedTerminalTag == "touch" ? Color.green : Color.accentColor)
+                        }
+                    }
+
                     Button {
                         UIPasteboard.general.string = MacTimeZone.command
                         copiedTerminalTag = "timezone"

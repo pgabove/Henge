@@ -174,6 +174,8 @@ void hv_xhci_ts_release_all(HvXhci *x, uint32_t ts_ms);
 void hv_xhci_ts_pointer(HvXhci *x, int px, int py, int buttons);
 /* Any thread: HV_TS_MODE_*, so the host UI knows whether to send fingers or a pointer. */
 int hv_xhci_ts_mode(HvXhci *x);
+/* Any thread: from now on fingers are reported whatever the guest asked for (on), or not until it asks (off). */
+void hv_xhci_ts_force_touch(HvXhci *x, int on);
 /* CPU thread: hand waiting reports to the guest. */
 void hv_xhci_poll(HvXhci *x);
 

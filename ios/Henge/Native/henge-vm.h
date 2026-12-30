@@ -126,6 +126,8 @@ void henge_vm_absolute_cancel(void);
 /* What the running Mac takes its touchscreen as: 0 nothing (it has none, or macOS has not set it up yet),
    1 a pointer (macOS has not asked the panel for touches), 2 touches (macOS asked, or they are forced). */
 int henge_vm_ts_mode(void);
+/* While the Mac runs: fingers go to its touchscreen as touches (1), or only once macOS asks for them (0). */
+void henge_vm_ts_force_touch(int on);
 /* A finger on the Mac's screen. phase: 0 down, 1 move, 2 up; finger a stable 1..15 per touch; x, y
    0..32767 across the Mac's screen from its top left. A move waits for henge_vm_ts_frame, which sends one
    report for all the fingers that moved together. */

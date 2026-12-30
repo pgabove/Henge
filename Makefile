@@ -53,25 +53,6 @@ $(B)/henge-agent: tools/henge-agent.m tools/henge-agent.entitlements
 	env -u SDKROOT -u IPHONEOS_DEPLOYMENT_TARGET xcrun --sdk macosx clang -arch arm64 -mmacosx-version-min=12.0 -fobjc-arc -Wall -Wextra -O2 -framework AppKit -framework CoreLocation $< -o $@
 	codesign -f -s - $@
 
-# Native touch inside macOS (tools/idream-touch.m): signed ad hoc with the virtual HID device entitlement.
-$(B)/idream-touch: tools/idream-touch.m tools/idream-touch.entitlements
-	@mkdir -p $(B)
-	env -u SDKROOT -u IPHONEOS_DEPLOYMENT_TARGET xcrun --sdk macosx clang -arch arm64 -mmacosx-version-min=12.0 -fobjc-arc -Wall -Wextra -O2 -framework AppKit -framework IOKit -framework CoreGraphics $< -o $@
-	codesign -f -s - --entitlements tools/idream-touch.entitlements $@
-
-$(B)/idream-touch.gz: $(B)/idream-touch
-	gzip -9 -n -c $< > $@
-
-# Touch-mode enabler inside macOS (tools/idream-touchmode.m): a second route to native touch, ported from
-# macOSOniPad. No entitlement (it only sets properties on the already-enumerated digitizer), so plain ad-hoc.
-$(B)/idream-touchmode: tools/idream-touchmode.m
-	@mkdir -p $(B)
-	env -u SDKROOT -u IPHONEOS_DEPLOYMENT_TARGET xcrun --sdk macosx clang -arch arm64 -mmacosx-version-min=12.0 -fobjc-arc -Wall -Wextra -O2 -framework CoreFoundation -framework IOKit -framework CoreGraphics $< -o $@
-	codesign -f -s - $@
-
-$(B)/idream-touchmode.gz: $(B)/idream-touchmode
-	gzip -9 -n -c $< > $@
-
 # Compressed in the app: tools that sign an IPA would try to sign a bare Mach-O too.
 $(B)/henge-agent.gz: $(B)/henge-agent
 	gzip -9 -n -c $< > $@

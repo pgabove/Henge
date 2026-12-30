@@ -6,13 +6,17 @@ import UIKit
 ///   (2-finger scroll/pinch), Mac-native 3-finger drag, plus optional tap-to-click / hold-to-drag.
 /// - Direct Touch Pointer mode (Sill full-screen style): Port 3 USB absolute pointer
 ///   (tap to click at location, hold for right-click, hold + drag 1:1, swipe for Magic Trackpad 2 scroll).
-/// - Both modes: 4-finger tap OR 4-finger long press cleanly toggles the floating HUD capsule.
+/// - Touchscreen Style: the Mac's picture worked as a touchscreen, one finger where it touches and more fingers as
+///   trackpad gestures there (`SillTouchEngine`'s extension).
+/// - All modes: 4-finger tap OR 4-finger long press cleanly toggles the floating HUD capsule.
 struct Trackpad: UIViewRepresentable {
     /// Four fingers tapped or held together: the session toggles its floating controls.
     static let revealTap = Notification.Name("henge.trackpad.revealTap")
 
     var touchMode: TrackpadTouchMode = .trackpad
     var screenRect: CGRect = .zero
+    /// How many of the Mac's points `screenRect` shows across; 0 if there is no picture here.
+    var macPointsWide: CGFloat = 0
     var pointerSpeed: Double = 1.0
     var scrollSpeed: Double = 0.3
     var reverseScrolling: Bool = false
@@ -30,6 +34,7 @@ struct Trackpad: UIViewRepresentable {
 
     private func applyConfig(to view: Surface) {
         view.screenRect = screenRect
+        view.macPointsWide = macPointsWide
         view.pointerSpeed = pointerSpeed
         view.scrollSpeed = scrollSpeed
         view.reverseScrolling = reverseScrolling
@@ -54,8 +59,11 @@ struct Trackpad: UIViewRepresentable {
         private var nativeActive = false
         private var nativeHudShown = false
         private var nativeLogged = 0
+        private var nativeLastID: Int32 = 0
+        private var touchNotesLogged = 0
 
         var screenRect: CGRect = .zero
+        var macPointsWide: CGFloat = 0
         var pointerSpeed: Double = 1.0
         var scrollSpeed: Double = 0.3
         var reverseScrolling: Bool = false
@@ -110,8 +118,12 @@ struct Trackpad: UIViewRepresentable {
         private func nativeBegan(_ touches: Set<UITouch>) {
             for touch in touches where touch.type != .indirectPointer {
                 guard nativeIDs.count < 5 else { break }
+                // 1 to 9 in turn (the panel keeps 10 to 15 for itself). A finger that lifts and lands again at once
+                // needs a new identifier, or macOS takes the two touches for one.
                 let used = Set(nativeIDs.values)
-                guard let id = (1...15).map(Int32.init).first(where: { !used.contains($0) }) else { break }
+                var id = nativeLastID
+                repeat { id = id % 9 + 1 } while used.contains(id)
+                nativeLastID = id
                 nativeIDs[ObjectIdentifier(touch)] = id
                 if nativeIDs.count >= 4 && !nativeHudShown {
                     // Four fingers: the toolbar, as in the Sill modes. macOS is told every finger lifted.
@@ -171,6 +183,7 @@ struct Trackpad: UIViewRepresentable {
             if engine.activeFingerCount == 0 {
                 lightBuzz.prepare()
                 mediumBuzz.prepare()
+                engine.contentScale = macPointsWide > 1 && screenRect.width > 1 ? macPointsWide / screenRect.width : 1
             }
             let result = engine.touchesBegan(
                 samples,
@@ -214,6 +227,15 @@ struct Trackpad: UIViewRepresentable {
         }
 
         override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+            if !nativeActive && engine.mode == .touchscreen && engine.activeFingerCount > 0
+                && touches.contains(where: { $0.type != .indirectPointer }) {
+                // iPadOS took the fingers for something of its own: nothing was tapped, and nothing stays down.
+                let result = engine.cancelAll(tsMs: SillTouchEngine.ms(ProcessInfo.processInfo.systemUptime))
+                cancelHold()
+                cancelFourFingerHold()
+                execute(result.actions)
+                return
+            }
             endTouches(touches)
         }
 
@@ -237,6 +259,10 @@ struct Trackpad: UIViewRepresentable {
             if result.cancelHoldTimer { cancelHold() }
             if result.cancelFourFingerHoldTimer { cancelFourFingerHold() }
             execute(result.actions)
+            if engine.mode == .touchscreen && engine.activeFingerCount == 0 && touchNotesLogged < 40 {
+                touchNotesLogged += 1
+                HengeLog.log("input", "touch: \(engine.touchNote)")
+            }
         }
 
         private func execute(_ actions: [SillTouchAction]) {

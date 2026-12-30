@@ -45,6 +45,13 @@ jobs:
           path: Henge
           fetch-depth: 0
 
+      # Quick, and first: the gesture engine compiles and does what its tests say. A failure shows here and
+      # does not stop the build.
+      - name: Check the touch gestures
+        working-directory: Henge
+        continue-on-error: true
+        run: make test-sill-controls
+
       # fetch_deps.sh copies prebuilt pieces out of a BUILT Husk checkout:
       # StikJIT.xcframework (vendored in Husk's repo, comes with checkout),
       # libhusk_rppairing.a (scripts/build_rppairing_ios.sh) and the

@@ -197,29 +197,34 @@ static void absolute_pointer_reports(void) {
     assert(!hv_xhci_absolute(&x, 100, 32768, 0));
     assert(x.abs_tail == 0);
 
-    /* Consecutive motion with unchanged buttons coalesces in place; button edge preserves slot. */
+    /* Consecutive motion with unchanged buttons coalesces in place; a button edge keeps its slot and its place. */
     assert(hv_xhci_absolute(&x, 1000, 2000, 0));
     assert(hv_xhci_absolute(&x, 1500, 2500, 0));
     assert(x.abs_tail == 1);
-    assert(hv_xhci_absolute(&x, 1500, 2500, 1));
-    assert(hv_xhci_absolute(&x, 1600, 2600, 1));
-    assert(hv_xhci_absolute(&x, 1600, 2600, 0));
+    assert(hv_xhci_absolute(&x, 1504, 2504, 1)); /* the press */
+    assert(hv_xhci_absolute(&x, 1600, 2600, 1)); /* a drag's first move, before the guest has read the press */
     assert(x.abs_tail == 3);
+    assert(hv_xhci_absolute(&x, 1800, 2800, 1));
+    assert(x.abs_tail == 3);
+    assert(hv_xhci_absolute(&x, 1800, 2800, 0)); /* the release */
+    assert(hv_xhci_absolute(&x, 3000, 3000, 0)); /* the next touch */
+    assert(x.abs_tail == 5);
 
     /* Cancel clears any held button cleanly. */
     assert(hv_xhci_absolute(&x, 2000, 3000, 1));
-    assert(x.abs_state[0] == 1);
+    assert(x.abs_state[1] == 1);
     hv_xhci_absolute_cancel(&x);
-    assert(x.abs_state[0] == 0 && x.abs_tail == 5);
+    assert(x.abs_state[1] == 0 && x.abs_tail == 7);
 
-    drain(&x, 2, 5, 8);
+    drain(&x, 2, 7, 8);
     assert(x.abs_head == x.abs_tail);
-    const uint8_t *out = (const uint8_t *)guest + 0x2000;
-    uint16_t rx = (uint16_t)(out[1] | (out[2] << 8));
-    uint16_t ry = (uint16_t)(out[3] | (out[4] << 8));
-    assert(out[0] == 0 && rx == 1500 && ry == 2500);
-    assert(out[8] == 1 && (uint16_t)(out[9] | (out[10] << 8)) == 1600);
-    assert(out[4 * 8] == 0);
+    /* Report 1: buttons, then twelve bits of X and twelve of Y. */
+    static const int want[7][3] = {{0, 1500, 2500}, {1, 1504, 2504}, {1, 1800, 2800}, {0, 1800, 2800}, {0, 3000, 3000}, {1, 2000, 3000}, {0, 2000, 3000}};
+    for (int i = 0; i < 7; i++) {
+        const uint8_t *r = (const uint8_t *)guest + 0x2000 + i * 8;
+        assert(r[0] == 1 && r[1] == want[i][0]);
+        assert((r[2] | (r[3] & 15) << 8) == want[i][1] >> 3 && (r[3] >> 4 | r[4] << 4) == want[i][2] >> 3);
+    }
     pthread_mutex_destroy(&x.mu);
 }
 

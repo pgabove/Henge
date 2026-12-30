@@ -263,8 +263,8 @@ struct SillControlsTests {
                "1-finger swipe in direct mode drives smooth synthetic 2-finger Magic Trackpad 2 scrolling")
         let swipeUp = direct.touchesEnded([34], tapsClick: true, tsMs: 10200, now: 10.2)
         expect(!direct.directScrolling
-               && swipeUp.actions.contains(.hidTouch(id: 9, phase: 2, x: 0, y: 0, tsMs: 10200))
-               && swipeUp.actions.contains(.hidTouch(id: 10, phase: 2, x: 0, y: 0, tsMs: 10200))
+               && swipeUp.actions.contains(where: { if case .hidTouch(id: 9, phase: 2, x: _, y: _, tsMs: 10200) = $0 { return true }; return false })
+               && swipeUp.actions.contains(where: { if case .hidTouch(id: 10, phase: 2, x: _, y: _, tsMs: 10200) = $0 { return true }; return false })
                && !swipeUp.actions.contains(where: { if case .absolutePointer(_, _, buttons: 1) = $0 { return true }; return false }),
                "Ending swipe lifts synthetic scroll contacts cleanly without stray click")
 
@@ -280,7 +280,98 @@ struct SillControlsTests {
         expect(twoTapDirect.actions.contains(.absolutePointer(x: 16384, y: 16384, buttons: 2)) && twoTapDirect.actions.contains(.absolutePointer(x: 16384, y: 16384, buttons: 0)),
                "2-finger tap in direct mode right-clicks at midpoint")
 
-        // 5. SessionHUDPolicy hide, reveal, and 4-finger toggle rules.
+        // 5. Touchscreen Style.
+        let touch = SillTouchEngine(mode: .touchscreen)
+        func sample(_ token: Int, _ x: CGFloat, _ y: CGFloat, _ time: TimeInterval) -> SillTouchSample {
+            SillTouchSample(token: token, location: CGPoint(x: x, y: y), previousLocation: CGPoint(x: x, y: y), timestamp: time)
+        }
+        func land(_ samples: [SillTouchSample]) -> SillTouchEngine.TouchscreenBegan {
+            touch.touchesBegan(samples, viewSize: viewSize, screenRect: screenRect, tapsClick: true, now: samples[0].timestamp)
+        }
+        func move(_ samples: [SillTouchSample]) -> SillTouchEngine.TouchscreenResult {
+            touch.touchesMoved(samples, viewSize: viewSize, screenRect: screenRect, tapsClick: true, pointerSpeed: 1.0,
+                               scrollSpeed: 0.3, reverseScrolling: false, frameTimestamp: samples[0].timestamp)
+        }
+        func lift(_ tokens: [Int], _ time: TimeInterval) -> SillTouchEngine.TouchscreenResult {
+            touch.touchesEnded(tokens, tapsClick: true, tsMs: SillTouchEngine.ms(time), now: time)
+        }
+        func pad(_ actions: [SillTouchAction], phase: Int32) -> [(id: Int32, x: Int32, y: Int32)] {
+            actions.compactMap { action -> (id: Int32, x: Int32, y: Int32)? in
+                if case let .hidTouch(id, p, x, y, _) = action, p == phase { return (id: id, x: x, y: y) }
+                return nil
+            }
+        }
+        func buttons(_ actions: [SillTouchAction]) -> [Int32] {
+            actions.compactMap { action -> Int32? in
+                if case let .absolutePointer(_, _, b) = action { return b }
+                return nil
+            }
+        }
+
+        // A tap clicks where it lands, also a slow one, and the trackpad knows nothing of it.
+        let t1 = land([sample(1, 500, 350, 20.0)])
+        expect(t1.armHoldTimer && t1.actions == [.absolutePointer(x: 16384, y: 16384, buttons: 0)], "Touchscreen: the pointer goes under the finger")
+        let t2 = lift([1], 20.40)
+        expect(buttons(t2.actions) == [1, 0] && pad(t2.actions, phase: 0).isEmpty, "Touchscreen: a slow tap still clicks")
+
+        // A finger that stays and trembles is a right click; one that moves drags from where it landed.
+        _ = land([sample(2, 500, 350, 22.0)])
+        expect(touch.fireHoldTimer() == [.hapticMedium], "Touchscreen: staying arms the hold")
+        expect(move([sample(2, 502, 352, 22.5)]).actions.isEmpty, "Touchscreen: a held finger may tremble")
+        expect(buttons(lift([2], 22.6).actions) == [2, 0], "Touchscreen: hold and lift is a right click")
+        _ = land([sample(3, 500, 350, 24.0)])
+        _ = touch.fireHoldTimer()
+        expect(move([sample(3, 900, 350, 24.5)]).actions == [.absolutePointer(x: 16384, y: 16384, buttons: 1), .absolutePointer(x: 32767, y: 16384, buttons: 1)],
+               "Touchscreen: hold and move drags from where the finger landed")
+        expect(buttons(lift([3], 24.6).actions) == [1, 0], "Touchscreen: the drag ends with the finger")
+
+        // One finger scrolls: two contacts, side by side, move as far as it does, and further on a Mac's screen with
+        // more points than the view. A drag longer than the pad goes on from the pad's other side.
+        touch.contentScale = 1.5
+        _ = land([sample(4, 500, 600, 26.0)])
+        var way: Int32 = 0
+        var lastY: Int32?
+        var placed = 0
+        for step in 1...50 {
+            let m = move([sample(4, 500, 600 - CGFloat(step) * 11, 26.0 + Double(step) * 0.01)]).actions
+            if pad(m, phase: 0).count == 2 { placed += 1; lastY = pad(m, phase: 0)[0].y }
+            if let now = pad(m, phase: 1).first {
+                expect(now.id == 9 && now.y >= 0 && now.y <= SillTouchEngine.sensorH, "Touchscreen: the contacts stay on the pad")
+                if let was = lastY { way += now.y - was }
+                lastY = now.y
+            }
+        }
+        let asked = -550.0 * 1.5 * Double(SillTouchEngine.sensorH) / 700.0
+        expect(placed == 2 && abs(Double(way) - asked) < 200, "Touchscreen: the scroll is as long as the drag")
+        let t4 = lift([4], 26.51)
+        expect(pad(t4.actions, phase: 2).map { $0.id } == [9, 10] && buttons(t4.actions).isEmpty, "Touchscreen: a scroll ends without a click")
+
+        // A touch stops the glide without clicking; its contacts are lifted by the hold timer. The next tap clicks.
+        let t5 = land([sample(5, 500, 300, 26.7)])
+        expect(pad(t5.actions, phase: 0).map { $0.id } == [9, 10], "Touchscreen: a touch rests on the pad to stop a glide")
+        let t6 = lift([5], 26.8)
+        expect(!t6.cancelHoldTimer && buttons(t6.actions).isEmpty && pad(t6.actions, phase: 2).isEmpty, "Touchscreen: stopping a glide does not click")
+        expect(pad(touch.fireHoldTimer(), phase: 2).map { $0.id } == [9, 10], "Touchscreen: the resting contacts lift")
+
+        // Two fingers are on the trackpad as they are, and leave it together.
+        _ = land([sample(6, 400, 350, 30.0), sample(7, 600, 350, 30.0)])
+        let t7 = move([sample(6, 380, 350, 30.05), sample(7, 620, 350, 30.05)])
+        expect(pad(t7.actions, phase: 0).count == 2 && pad(t7.actions, phase: 1).count == 2, "Touchscreen: a pinch is the trackpad's")
+        expect(pad(lift([6], 30.1).actions, phase: 2).count == 2 && move([sample(7, 700, 350, 30.12)]).actions.isEmpty,
+               "Touchscreen: the finger left over does nothing")
+        _ = lift([7], 30.2)
+        _ = land([sample(8, 400, 350, 31.0), sample(9, 600, 350, 31.0)])
+        expect(buttons(lift([8, 9], 31.1).actions) == [2, 0], "Touchscreen: a two-finger tap is a right click")
+
+        // Four fingers: the toolbar if they stay, the trackpad's if they move.
+        let four = [sample(11, 300, 300, 32.0), sample(12, 400, 300, 32.0), sample(13, 500, 300, 32.0), sample(14, 600, 300, 32.0)]
+        expect(land(four).armFourFingerHoldTimer && lift([11, 12, 13, 14], 32.1).actions.contains(.toggleHud), "Touchscreen: four-finger tap shows the toolbar")
+        _ = land(four)
+        let t8 = move([sample(11, 300, 260, 32.05), sample(12, 400, 260, 32.05), sample(13, 500, 260, 32.05), sample(14, 600, 260, 32.05)])
+        expect(t8.cancelFourFingerHoldTimer && pad(t8.actions, phase: 0).count == 4 && !lift([11, 12, 13, 14], 32.2).actions.contains(.toggleHud),
+               "Touchscreen: a four-finger swipe goes to macOS")
+
+        // 6. SessionHUDPolicy hide, reveal, and 4-finger toggle rules.
         var hidden = false
         var kb: SessionHUDPolicy.KeyboardPresentation = .sill
         SessionHUDPolicy.hideControls(controlsHidden: &hidden, keyboard: &kb)
