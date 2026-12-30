@@ -126,7 +126,7 @@ typedef struct HvXhci {
     int ts_touches;        /* the guest set the device mode to touches (or HV_TS_MODE did): report 1, not 3 */
     int ts_mode_fixed;     /* HV_TS_MODE chose: what the guest asks for changes nothing */
     int ts_px, ts_py, ts_buttons; /* as a pointer: where it last pointed and the buttons held */
-    int ts_tail_move;      /* the newest waiting report is a pointer's move: the next move may replace it */
+    int ts_tail_move;      /* the newest waiting report is only a move, the pointer's or the fingers': the next move may replace it */
     uint8_t ts_reports[HV_TS_REPORTS][HV_TS_REPORT_LEN];
     uint8_t ts_rlen[HV_TS_REPORTS];
     uint32_t ts_rhead, ts_rtail;

@@ -514,6 +514,10 @@ at_boot() {
     say "iDream native touch, start of the Mac."
     seen="" tied=0 misses=0
     while :; do
+        # All is well for as long as this window server lives. Looking costs next to nothing.
+        if [ -n "$seen" ] && [ $tied = 0 ]; then
+            while kill -0 "$seen" 2>/dev/null; do sleep 10; done
+        fi
         crashes="$(cat "$CRASHES" 2>/dev/null)"
         case "$crashes" in "" | *[!0-9]*) crashes=0 ;; esac
         if [ "$crashes" -ge 2 ]; then

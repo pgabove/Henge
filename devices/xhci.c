@@ -1935,12 +1935,18 @@ static uint8_t *ts_push(HvXhci *x) {
     return &x->ts_rlen[x->ts_rtail++ % HV_TS_REPORTS];
 }
 
-/* Queue the current state as a report, stamped with the touch sample's clock. A finger that has
-   lifted says so in this report and is gone from the next. */
-static void ts_queue(HvXhci *x, uint32_t ts_ms) {
+/* The next report's scan time, from the touch sample's clock. */
+static void ts_stamp(HvXhci *x, uint32_t ts_ms) {
     uint32_t scan = (ts_ms ? ts_ms : tp_now_ms()) * 10; /* 100 us */
     /* Strictly increasing: reports with the same scan time are parts of one frame to the host. */
     x->ts_scan = !x->ts_scan || (int32_t)(scan - x->ts_scan) > 0 ? scan : x->ts_scan + 1;
+}
+
+/* Queue the current state as a report. A finger that has lifted says so in this report and is gone from the next.
+   Returns 1 when the report is just that, 0 when nothing was queued or it also makes up for lost ones. */
+static int ts_queue(HvXhci *x, uint32_t ts_ms) {
+    int plain_report = 0;
+    ts_stamp(x, ts_ms);
     if (!ts_configured(x)) {
         /* Nobody is listening (macOS still starting, or it has no use for the device): keep nothing. */
         if (x->ts_drops < 4) {
@@ -1975,9 +1981,11 @@ static void ts_queue(HvXhci *x, uint32_t ts_ms) {
     } else {
         ts_push(x)[0] = HV_TS_REPORT_LEN;
         ts_build_report(x, x->ts_reports[(x->ts_rtail - 1) % HV_TS_REPORTS]);
+        plain_report = 1;
     }
     for (int i = 0; i < HV_TS_FINGERS; i++)
         if (x->ts_contacts[i].in && !x->ts_contacts[i].down) x->ts_contacts[i].in = 0;
+    return plain_report;
 }
 
 /* As a pointer: report 3, the buttons and the place. */
@@ -2088,7 +2096,17 @@ void hv_xhci_ts_frame(HvXhci *x, uint32_t ts_ms) {
     if (!ts_lock(x)) return;
     int any = 0;
     for (int i = 0; i < HV_TS_FINGERS; i++) any |= x->ts_contacts[i].in;
-    if (any) ts_queue(x, ts_ms); /* a report without contacts says nothing */
+    uint32_t last = (x->ts_rtail - 1) % HV_TS_REPORTS;
+    if (!any) {
+        /* a report without contacts says nothing */
+    } else if (x->ts_rtail != x->ts_rhead && x->ts_tail_move && x->ts_reports[last][0] == 0x01) {
+        /* The same fingers moved in a report the guest has not read yet: that one will do, with their new places.
+           Otherwise a guest that is slower than the iPad's 120 frames a second works through old places, further
+           behind the fingers the longer they drag. (Never a report in which a finger landed or lifted.) */
+        ts_stamp(x, ts_ms);
+        ts_build_report(x, x->ts_reports[last]);
+    } else
+        x->ts_tail_move = ts_queue(x, ts_ms);
     pthread_mutex_unlock(&x->mu);
     hv_machine_wake(x->m);
 }

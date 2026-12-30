@@ -633,6 +633,60 @@ static void touchscreen_cable(void) {
     hv_xhci_set_touchscreen(0, 0, 0);
 }
 
+/* A guest that reads more slowly than the fingers move gets where they are now, not every place they have been,
+   and still every landing and every lift. */
+static void touchscreen_behind(void) {
+    hv_xhci_set_touchscreen(1, 344, 193);
+    hc_create();
+    hc_init(1);
+    int slot = hc_enumerate(), n;
+    hv_xhci_ts_force_touch(hc, 1);
+    hv_xhci_ts_touch(hc, 1, 0, 100, 1000, 1000);
+    for (int i = 1; i <= 120; i++) { /* a second of dragging */
+        hv_xhci_ts_touch(hc, 1, 1, 100 + i, 1000 + i, 1000 + (uint32_t)i * 8);
+        hv_xhci_ts_frame(hc, 1000 + (uint32_t)i * 8);
+    }
+    assert(hc->ts_rtail - hc->ts_rhead == 2);
+    const uint8_t *r = hc_report(slot);
+    assert(r && r[1] == 7 && r[2] == 1 && (r[3] | r[4] << 8) == 100);
+    unsigned scan = r[1 + 6 * HV_TS_FINGERS] | (unsigned)r[2 + 6 * HV_TS_FINGERS] << 8;
+    r = hc_report(slot);
+    assert(r && r[1] == 7 && r[2] == 1 && (r[3] | r[4] << 8) == 220 && (r[5] | r[6] << 8) == 1120);
+    assert((uint16_t)((r[1 + 6 * HV_TS_FINGERS] | (unsigned)r[2 + 6 * HV_TS_FINGERS] << 8) - scan) == 120 * 8 * 10);
+    assert(!hc_report(slot));
+
+    /* Move, a second finger lands, both move, the first lifts, the other moves on, and lifts. */
+    uint32_t t = 3000;
+    for (int k = 0; k < 5; k++, t += 8) hv_xhci_ts_touch(hc, 1, 1, 300 + k, 1200, t), hv_xhci_ts_frame(hc, t);
+    hv_xhci_ts_touch(hc, 2, 0, 5000, 6000, t++);
+    for (int k = 0; k < 5; k++, t += 8) hv_xhci_ts_touch(hc, 1, 1, 400 + k, 1200, t), hv_xhci_ts_touch(hc, 2, 1, 5100 + k, 6000, t), hv_xhci_ts_frame(hc, t);
+    hv_xhci_ts_touch(hc, 1, 2, 404, 1200, t++);
+    for (int k = 0; k < 5; k++, t += 8) hv_xhci_ts_touch(hc, 2, 1, 5200 + k, 6000, t), hv_xhci_ts_frame(hc, t);
+    hv_xhci_ts_touch(hc, 2, 2, 5204, 6000, t++);
+    static const struct { int id0, down0, x0, id1, down1, x1; } want[6] = {
+        {1, 1, 304, 15, 0, 304}, {1, 1, 304, 2, 1, 5000}, {1, 1, 404, 2, 1, 5104},
+        {1, 0, 404, 2, 1, 5104}, {2, 1, 5204, 15, 0, 5204}, {2, 0, 5204, 15, 0, 5204},
+    };
+    assert(hc->ts_rtail - hc->ts_rhead == 6);
+    for (int k = 0; k < 6; k++) {
+        r = hc_report(slot);
+        assert(r && r[2] == want[k].id0 && (r[1] & 1) == want[k].down0 && (r[3] | r[4] << 8) == want[k].x0);
+        assert(r[8] == want[k].id1 && (r[7] & 1) == want[k].down1 && (r[9] | r[10] << 8) == want[k].x1);
+    }
+    assert(!hc_report(slot) && !hc->ts_guest_down);
+
+    /* Reports lost to a guest that had stopped reading: the one that makes up for them is not written over. */
+    hv_xhci_ts_touch(hc, 3, 0, 1, 1, t++);
+    assert(hc_fingers(slot, 0, &n) == 1 << 3);
+    for (int k = 0; k < HV_TS_REPORTS / 2; k++) hv_xhci_ts_touch(hc, 4, 0, 9, 9, t++), hv_xhci_ts_touch(hc, 4, 2, 9, 9, t++);
+    hv_xhci_ts_touch(hc, 3, 2, 1, 1, t++); /* full: this lift starts the queue again */
+    hv_xhci_ts_touch(hc, 5, 0, 50, 60, t++);
+    for (int k = 0; k < 5; k++, t += 8) hv_xhci_ts_touch(hc, 5, 1, 70 + k, 80, t), hv_xhci_ts_frame(hc, t);
+    assert(hc_fingers(slot, 1 << 3, &n) == 1 << 5 && n == 3);
+    hc_free();
+    hv_xhci_set_touchscreen(0, 0, 0);
+}
+
 int main(void) {
     assert(!hv_machine_add_ram(&machine, 0x1000, sizeof(guest), guest, 0));
     pthread_mutexattr_t recursive;
@@ -646,6 +700,7 @@ int main(void) {
     saved_input_validation();
     absolute_pointer_reports();
     touchscreen_cable();
+    touchscreen_behind();
     pthread_mutex_destroy(&machine.dev_mu);
     hv_machine_free(&machine);
     puts("input delivery: identical mouse events, 3 -> 1 wakes; two-finger movement: one wake, all seven USB reports delivered");

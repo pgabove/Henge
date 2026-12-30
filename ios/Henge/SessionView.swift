@@ -74,10 +74,11 @@ struct SessionView: View {
         touchMode == .touchscreen ? .trackpad : touchMode
     }
 
-    /// The Mac has its menu bar and Dock at the edges: in Touchscreen Style a finger there is the Mac's first, and
-    /// iPadOS's with a second swipe.
+    /// The Mac has its menu bar and Dock at the edges: in Touchscreen Style and with Native Touch a finger there is
+    /// the Mac's first, and iPadOS's with a second swipe. Otherwise iPadOS holds such a touch back for a moment.
     private var macEdges: Edge.Set {
-        touchMode == .touchscreen ? .all : []
+        let native = nativeTouch && UserDefaults.standard.bool(forKey: EngineTuning.macTouchscreenKey)
+        return native || touchMode == .touchscreen ? .all : []
     }
 
     /// The width of the Mac's screen in its own points (a Retina screen has two pixels to one).
