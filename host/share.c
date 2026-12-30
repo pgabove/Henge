@@ -104,6 +104,14 @@ void hv_share_set_location(double lat, double lon, double alt, double acc, doubl
     pthread_mutex_unlock(&loc_mu);
 }
 
+/* ---- the touchscreen's cable ---- */
+
+static hv_share_touch_plug_cb touch_plug_cb;
+
+void hv_share_set_touch_plug(hv_share_touch_plug_cb cb) {
+    __atomic_store_n(&touch_plug_cb, cb, __ATOMIC_RELEASE);
+}
+
 /* ---- connections ---- */
 
 typedef struct Conn {
@@ -805,6 +813,17 @@ static int location_get(Conn *c, Request *r) {
     return respond(c, r, 204, "No Content", headers, NULL, 0);
 }
 
+/* The touchscreen out of its port or back in, so a script in macOS can have it set up afresh: a line saying how it is now. */
+static int serve_touch_plug(Conn *c, Request *r, int in, int plain) {
+    if (body_discard(c, r) != 0) return -1;
+    hv_share_touch_plug_cb cb = __atomic_load_n(&touch_plug_cb, __ATOMIC_ACQUIRE);
+    int done = cb ? cb(in, plain) : 0;
+    const char *headers = "Content-Type: text/plain\r\nCache-Control: no-store\r\n";
+    const char *line = !done ? "no touchscreen\n" : done < 0 ? "unplug it first\n" : in ? "plugged\n" : "unplugged\n";
+    /* Plugged in already, the other way: a script that wanted this one must not take it for done. */
+    return done < 0 ? respond(c, r, 409, "Conflict", headers, line, strlen(line)) : respond(c, r, 200, "OK", headers, line, strlen(line));
+}
+
 static int serve_henge(Conn *c, Request *r, size_t prefix_len) {
     const char *what = r->path + prefix_len;
     if (!strcmp(what, "install") && !strcmp(r->method, "GET")) {
@@ -818,6 +837,9 @@ static int serve_henge(Conn *c, Request *r, size_t prefix_len) {
     }
     if (!strcmp(what, "agent") && !strcmp(r->method, "GET")) return serve_agent(c, r);
     if (!strcmp(what, "native-touch") && !strcmp(r->method, "GET")) return serve_native_touch(c, r);
+    if (!strcmp(what, "touch-unplug") && !strcmp(r->method, "POST")) return serve_touch_plug(c, r, 0, 0);
+    if (!strcmp(what, "touch-plug") && !strcmp(r->method, "POST")) return serve_touch_plug(c, r, 1, 0);
+    if (!strcmp(what, "touch-plug-plain") && !strcmp(r->method, "POST")) return serve_touch_plug(c, r, 1, 1);
     int is_idream = (prefix_len == 9);
     if (!strcmp(what, "clipboard") && !strcmp(r->method, "GET")) return clipboard_get(c, r, is_idream);
     if (!strcmp(what, "clipboard") && !strcmp(r->method, "PUT")) return clipboard_put(c, r, is_idream);

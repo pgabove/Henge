@@ -848,6 +848,7 @@ void hv_vm_ts_frame(uint32_t ts_ms) { hv_xhci_ts_frame(board.usb, ts_ms); }
 void hv_vm_ts_release_all(uint32_t ts_ms) { hv_xhci_ts_release_all(board.usb, ts_ms); }
 int hv_vm_ts_mode(void) { return hv_xhci_ts_mode(board.usb); }
 void hv_vm_ts_force_touch(int on) { hv_xhci_ts_force_touch(board.usb, on); }
+int hv_vm_ts_plug(int in, int plain) { return hv_xhci_ts_plug(board.usb, in, plain); }
 
 void hv_vm_touch_button(int down) { hv_xhci_touch_button(board.usb, down); }
 

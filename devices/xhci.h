@@ -15,6 +15,7 @@
 #define HV_XHCI_SLOTS 8
 #define HV_XHCI_PORTS 5
 #define HV_XHCI_DEVICES 5
+#define HV_XHCI_DEV_GONE 5 /* a slot's device number once hv_xhci_ts_plug took its touchscreen out */
 #define HV_XHCI_INTRS 4
 #define HV_XHCI_EPS 32 /* device context index 1..31 */
 #define HV_XHCI_REPORTS 256
@@ -66,7 +67,7 @@ typedef struct HvXhci {
     /* device slots: -1 until the device on the slot's port is addressed */
     int slot_used[HV_XHCI_SLOTS + 1];
     struct HvXhciSlot {
-        int dev;         /* 0 keyboard, 1 trackpad, 2 absolute pointer, 3 camera, 4 touchscreen, -1 none */
+        int dev;         /* 0 keyboard, 1 trackpad, 2 absolute pointer, 3 camera, 4 touchscreen, HV_XHCI_DEV_GONE, -1 none */
         int configured;
         HvXhciRing ep[HV_XHCI_EPS];
         int ep_running[HV_XHCI_EPS];
@@ -112,7 +113,9 @@ typedef struct HvXhci {
     uint64_t cam_frames;
     /* The touchscreen on port 5, when there is one: the fingers on the Mac's screen and their
        reports (report ID 1: the contacts in use first, then the scan time and how many there are). */
-    int ts_present;
+    int ts_present;    /* it is plugged in */
+    int ts_out;        /* hv_xhci_ts_plug took it out, and can put it back */
+    int ts_plain;      /* it was put back without its Mouse collection: it has no report 3 */
     struct HvTsContact {
         int in;        /* goes in the next report */
         int id;        /* contact identifier, 1..15, the same for as long as the finger stays down */
@@ -176,6 +179,13 @@ void hv_xhci_ts_pointer(HvXhci *x, int px, int py, int buttons);
 int hv_xhci_ts_mode(HvXhci *x);
 /* Any thread: from now on fingers are reported whatever the guest asked for (on), or not until it asks (off). */
 void hv_xhci_ts_force_touch(HvXhci *x, int on);
+/* Any thread: take the touchscreen out of its port (in 0) or put it back (in 1), as a hand on the cable would,
+   while the Mac runs: the guest sets it up afresh, as a new USB device. plain 1 puts it back without its Mouse
+   collection, as a panel that has fingers to report and nothing else (so nothing at all until the guest asks for
+   touches or they are forced); that can only be chosen while it is out. The fingers on it and its waiting reports
+   go with it. A Mac that restarts finds it plugged in, with its mouse. Returns 1 when it is now as asked, 0 when
+   the Mac has no touchscreen, -1 when it is plugged in the other way (take it out first). */
+int hv_xhci_ts_plug(HvXhci *x, int in, int plain);
 /* CPU thread: hand waiting reports to the guest. */
 void hv_xhci_poll(HvXhci *x);
 

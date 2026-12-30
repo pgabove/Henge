@@ -19,4 +19,10 @@ int hv_share_agent_legacy(void);
 
 void hv_share_set_location(double lat, double lon, double alt, double acc, double ts);
 
+/* Who takes the running Mac's touchscreen out and puts it back when the guest asks (/.idream/touch-unplug,
+   touch-plug, touch-plug-plain): called on a connection's thread, with hv_vm_ts_plug's arguments and answers.
+   It must hold the machine still meanwhile: these threads outlive it. Without one the Mac has no touchscreen. */
+typedef int (*hv_share_touch_plug_cb)(int in, int plain);
+void hv_share_set_touch_plug(hv_share_touch_plug_cb cb);
+
 #endif

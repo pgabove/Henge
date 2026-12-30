@@ -423,7 +423,16 @@ int henge_vm_guest_el0(void) {
     return found;
 }
 
+/* On one of share.c's threads: the guest asks for its touchscreen to be taken out or put back. */
+static int touch_plug(int in, int plain) {
+    if (!lock_running()) return 0;
+    int result = hv_vm_ts_plug(in, plain);
+    pthread_rwlock_unlock(&api_lock);
+    return result;
+}
+
 void henge_vm_share(const char *folder, const char *socket_path, const char *agent) {
+    hv_share_set_touch_plug(touch_plug);
     if (hv_share_start(folder, socket_path, agent) == 0) hv_net_set_share_socket(socket_path);
 }
 void henge_share_set_clipboard(const char *text) { hv_share_set_clipboard(text); }

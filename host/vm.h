@@ -116,6 +116,7 @@ void hv_vm_touch_frame(uint32_t ts_ms); /* commit one frame with every finger th
    x, y 0..HV_TS_MAX across the screen from its top left. Nothing happens in a machine without one. */
 int hv_vm_ts_mode(void);
 void hv_vm_ts_force_touch(int on); /* fingers go to the guest as touches whatever it asked for, from now on */
+int hv_vm_ts_plug(int in, int plain); /* out of its port or back in, while the guest runs (hv_xhci_ts_plug) */
 void hv_vm_ts_touch(int id, int phase, int x, int y, uint32_t ts_ms);
 void hv_vm_ts_frame(uint32_t ts_ms);       /* commit one report with every finger that moved */
 void hv_vm_ts_release_all(uint32_t ts_ms); /* every finger is off it */

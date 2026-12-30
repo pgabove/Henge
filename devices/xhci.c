@@ -24,7 +24,7 @@ enum {
     TRB_TRANSFER_EVENT = 32, TRB_CMD_COMPLETION = 33, TRB_PORT_STATUS = 34,
 };
 /* Completion codes. */
-enum { CC_SUCCESS = 1, CC_TRB_ERROR = 5, CC_STALL = 6, CC_SLOTS_FULL = 9, CC_SLOT_NOT_ENABLED = 11, CC_SHORT_PACKET = 13, CC_CONTEXT_STATE = 19 };
+enum { CC_SUCCESS = 1, CC_TRANSACTION = 4, CC_TRB_ERROR = 5, CC_STALL = 6, CC_SLOTS_FULL = 9, CC_SLOT_NOT_ENABLED = 11, CC_SHORT_PACKET = 13, CC_CONTEXT_STATE = 19 };
 
 /* PORTSC bits. */
 #define PORT_CCS (1u << 0)
@@ -286,9 +286,12 @@ static const char *const abs_strings[] = {NULL, "iPac", "iPac Touch Pointer", "3
     - Device Configuration. Feature report 4: the device mode a host sets to choose between the
       two (0 mouse, the power-on state; 1 or 2 touches), and a device identifier.
    The report descriptor carries the screen's physical size, so it is made with the machine
-   (ts_build_desc). */
+   (ts_build_desc). It is made in two forms: [0] is the panel above, [1] is the plain one, without the
+   Mouse collection (hv_xhci_ts_plug). Neither changes while the machine lives, only which of the two
+   the panel answers with (ts_plain), and that only while it is out of its port: no guest ever reads one
+   half and then the other, and a saved Mac resumes with the one it knows. */
 
-static uint8_t ts_report_desc[768]; /* 512 bytes are used with five fingers */
+static uint8_t ts_report_desc[2][768]; /* 512 bytes are used with five fingers, 456 without the mouse */
 
 static uint8_t ts_device_desc[18] = {
     18, 1, 0x00, 0x02, 0, 0, 0, 64, /* USB 2.0, class per interface, EP0 64 bytes */
@@ -296,12 +299,12 @@ static uint8_t ts_device_desc[18] = {
     0x00, 0x01, 1, 2, 3, 1,         /* bcdDevice 1.00, strings 1-3, one configuration */
 };
 
-static uint8_t ts_config_desc[34] = {
+static uint8_t ts_config_desc[2][34] = {{
     9, 2, 34, 0, 1, 1, 0, 0xa0, 50,           /* one interface, remote wakeup, 100 mA */
     9, 4, 0, 0, 1, 3, 0, 0, 0,                /* interface 0: HID, no boot protocol */
     9, 0x21, 0x11, 0x01, 0, 1, 0x22, 0, 0,    /* HID 1.11, one report descriptor (ts_build_desc writes its length) */
     7, 5, 0x81, 3, 64, 0, 4,                  /* EP1 IN, interrupt, 64 bytes, every 4 ms */
-};
+}};
 
 static const char *const ts_strings[] = {NULL, "iDream", "iDream Touchscreen", "5"};
 
@@ -310,21 +313,22 @@ static struct HvXhciDev devs[HV_XHCI_DEVICES] = {
     {tp_strings, tp_device_desc, tp_config_desc, sizeof tp_config_desc, tp_report_desc, sizeof tp_report_desc},
     {abs_strings, abs_device_desc, abs_config_desc, sizeof abs_config_desc, abs_report_desc, sizeof abs_report_desc},
     {cam_strings, cam_device_desc, cam_config_desc, sizeof cam_config_desc, NULL, 0},
-    {ts_strings, ts_device_desc, ts_config_desc, sizeof ts_config_desc, ts_report_desc, 0}, /* ts_build_desc sets the length */
+    {ts_strings, ts_device_desc, ts_config_desc[0], sizeof ts_config_desc[0], ts_report_desc[0], 0}, /* ts_build_desc sets the length */
 };
+static struct HvXhciDev ts_plain_dev = {ts_strings, ts_device_desc, ts_config_desc[1], sizeof ts_config_desc[1], ts_report_desc[1], 0};
 
 static int ts_on;
 static uint32_t ts_mm_w, ts_mm_h;
 
 void hv_xhci_set_touchscreen(int on, uint32_t width_mm, uint32_t height_mm) {
-    ts_on = on;
+    ts_on = on != 0;
     ts_mm_w = width_mm;
     ts_mm_h = height_mm;
 }
 
-/* The touchscreen's report descriptor, for a screen of the size the host gave. */
-static void ts_build_desc(void) {
-    uint8_t *p = ts_report_desc;
+/* The touchscreen's report descriptor, for a screen of the size the host gave; plain, without the Mouse collection. */
+static void ts_build_desc(int plain) {
+    uint8_t *p = ts_report_desc[plain];
     /* Physical extents in 0.1 mm (the unit is centimetres with exponent -2), which must fit 15 bits. */
     uint32_t w = ts_mm_w ? ts_mm_w * 10 : 4000, h = ts_mm_h ? ts_mm_h * 10 : 2250;
     if (w > 32767) w = 32767;
@@ -372,7 +376,7 @@ static void ts_build_desc(void) {
            0x85, 0x02,                 /*   report ID 2 */
            0x09, 0x55, 0xb1, 0x02,     /*   contact count maximum (feature) */
            0xc0);                      /* end collection */
-    TS_PUT(0x05, 0x01,                 /* usage page (generic desktop) */
+    if (!plain) TS_PUT(0x05, 0x01,     /* usage page (generic desktop) */
            0x09, 0x02,                 /* usage (mouse) */
            0xa1, 0x01,                 /* collection (application) */
            0x85, 0x03,                 /*   report ID 3 */
@@ -407,10 +411,12 @@ static void ts_build_desc(void) {
            0xc0,                       /*   end collection */
            0xc0);                      /* end collection */
 #undef TS_PUT
-    unsigned len = (unsigned)(p - ts_report_desc);
-    devs[4].report_desc_len = len;
-    ts_config_desc[18 + 7] = (uint8_t)len;
-    ts_config_desc[18 + 8] = (uint8_t)(len >> 8);
+    unsigned len = (unsigned)(p - ts_report_desc[plain]);
+    (plain ? &ts_plain_dev : &devs[4])->report_desc_len = len;
+    if (plain) memcpy(ts_config_desc[1], ts_config_desc[0], sizeof ts_config_desc[0]);
+    ts_config_desc[plain][18 + 7] = (uint8_t)len;
+    ts_config_desc[plain][18 + 8] = (uint8_t)(len >> 8);
+    if (plain) return;
     /* Experiments without a rebuild: another vendor and product ID. */
     const char *id = getenv("HV_TS_USB_ID");
     unsigned vid = 0, pid = 0;
@@ -418,7 +424,7 @@ static void ts_build_desc(void) {
         ts_device_desc[8] = (uint8_t)vid, ts_device_desc[9] = (uint8_t)(vid >> 8);
         ts_device_desc[10] = (uint8_t)pid, ts_device_desc[11] = (uint8_t)(pid >> 8);
     }
-    fprintf(stderr, "hengevm: xhci: touchscreen on port 5: %u x %u mm, USB ID %02x%02x:%02x%02x, report descriptor %u bytes\n",
+    if (ts_on) fprintf(stderr, "hengevm: xhci: touchscreen on port 5: %u x %u mm, USB ID %02x%02x:%02x%02x, report descriptor %u bytes\n",
             w / 10, h / 10, ts_device_desc[9], ts_device_desc[8], ts_device_desc[11], ts_device_desc[10], len);
 }
 
@@ -605,7 +611,7 @@ static void tp_select(HvXhci *x, int reg) {
 /* Answer a SETUP on endpoint 0. Returns the reply length (data to send for IN
    requests), or -1 to stall. */
 static int control(HvXhci *x, int slot, const uint8_t setup[8], uint8_t *out, int max) {
-    const struct HvXhciDev *d = &devs[x->slots[slot].dev];
+    const struct HvXhciDev *d = x->slots[slot].dev == 4 && x->ts_plain ? &ts_plain_dev : &devs[x->slots[slot].dev];
     uint8_t type = setup[0], req = setup[1];
     uint16_t value = (uint16_t)(setup[2] | setup[3] << 8);
     if (xlog()) fprintf(stderr, "xhci: request %02x %02x value %04x len %u\n", type, req, value, setup[6] | setup[7] << 8);
@@ -708,7 +714,7 @@ static int control(HvXhci *x, int slot, const uint8_t setup[8], uint8_t *out, in
                 ts_build_report(x, tmp);
                 pthread_mutex_unlock(&x->mu);
                 src = tmp; len = HV_TS_REPORT_LEN;
-            } else if (rtype == 1 && rid == 0x03) { /* input: where it points */
+            } else if (rtype == 1 && rid == 0x03 && !x->ts_plain) { /* input: where it points */
                 pthread_mutex_lock(&x->mu);
                 ts_build_pointer(x, tmp);
                 pthread_mutex_unlock(&x->mu);
@@ -781,6 +787,17 @@ static void run_ep0(HvXhci *x, int slot) {
     int reply_len = 0, stalled = 0;
     int data_in = 0;         /* the data stage in progress goes to the guest */
     uint32_t reply_sent = 0; /* how much of the reply its TRBs have taken so far */
+    if (x->slots[slot].dev == HV_XHCI_DEV_GONE) {
+        /* Nobody answers on the bus any more. The transfer fails and the endpoint halts, as on a real one, so a
+           driver that has not heard yet gives up at once instead of waiting for its time limit. */
+        if (ring_peek(x, r, trb, &at)) {
+            ring_advance(r);
+            set_ep_state(x, slot, 1, 2); /* halted */
+            x->slots[slot].ep_running[1] = 0;
+            transfer_event(x, at, CC_TRANSACTION, 0, slot, 1);
+        }
+        return;
+    }
     while (ring_peek(x, r, trb, &at)) {
         int type = (trb[3] >> 10) & 0x3f;
         int ioc = (trb[3] >> 5) & 1;
@@ -896,6 +913,7 @@ static void run_ep_in(HvXhci *x, int slot) {
     int dci = -1;
     for (int d = 2; d < HV_XHCI_EPS; d++) if (s->ep_running[d]) { dci = d; break; }
     if (s->dev < 0 || dci < 0) return;
+    if (s->dev == HV_XHCI_DEV_GONE) return; /* what the guest has posted waits until it stops the endpoint */
     HvXhciRing *r = &s->ep[dci];
     uint32_t trb[4];
     uint64_t at;
@@ -1063,7 +1081,8 @@ static int address_device(HvXhci *x, int slot, uint64_t input, int bsr) {
     rd(x, input + 64, ep0, 32);
     int port = slot_ctx[6]; /* root hub port number, dword 1 bits 23:16 */
     int dev = port - 1;
-    if (dev < 0 || dev >= HV_XHCI_DEVICES || (dev == 4 && !x->ts_present)) return CC_TRB_ERROR;
+    if (dev < 0 || dev >= HV_XHCI_DEVICES) return CC_TRB_ERROR;
+    if (dev == 4 && !x->ts_present) return CC_TRANSACTION; /* taken out since the guest saw it there */
     x->slots[slot].dev = dev;
     uint32_t dw3 = (uint32_t)(bsr ? 1 : 2) << 27 | (uint32_t)(bsr ? 0 : slot); /* default or addressed; address = slot */
     memcpy(slot_ctx + 12, &dw3, 4);
@@ -1152,6 +1171,7 @@ static void run_commands(HvXhci *x) {
                 if (x->slots[slot].dev == 3 && x->uvc_streaming) { x->uvc_streaming = 0; cam_notify_state(0); }
                 x->slot_used[slot] = 0;
                 x->slots[slot].dev = -1;
+                x->slots[slot].configured = 0;
                 memset(x->slots[slot].ep_running, 0, sizeof x->slots[slot].ep_running);
             }
             break;
@@ -1219,7 +1239,7 @@ static void run_commands(HvXhci *x) {
 
 /* Port 1 is the full-speed keyboard; port 2 is the high-speed trackpad, as the real
    Magic Trackpad 2 is. */
-/* Port 5 is the full-speed touchscreen when the host asked for one, else empty. */
+/* Port 5 is the full-speed touchscreen when the host asked for one, else (or while it is taken out) empty. */
 static int port_has_device(HvXhci *x, int p) {
     return p < 4 || x->ts_present;
 }
@@ -1263,8 +1283,24 @@ static void port_write(HvXhci *x, int p, uint32_t v) {
     x->portsc[p] = s;
 }
 
+/* The touchscreen as it powers up: nothing on it, nothing waiting to be read. */
+static void ts_power_up(HvXhci *x) {
+    memset(x->ts_contacts, 0, sizeof x->ts_contacts);
+    x->ts_scan = 0;
+    x->ts_buttons = 0;
+    x->ts_tail_move = 0;
+    if (!x->ts_mode_fixed) x->ts_touches = 0; /* a pointer until the guest asks for touches */
+    x->ts_rhead = x->ts_rtail = 0;
+    x->ts_guest_down = 0;
+    x->ts_delivered = 0;
+    x->ts_reqs = 0;
+    x->ts_drops = 0;
+}
+
 /* ---- registers ---- */
 
+/* The controller, not what is plugged into it: a touchscreen that is out stays out, and a plain one stays plain.
+   (A guest that restarts gets a new controller, with the usual panel in its port.) */
 static void reset(HvXhci *x) {
     x->usbcmd = 0;
     x->usbsts = 1; /* halted */
@@ -1297,16 +1333,7 @@ static void reset(HvXhci *x) {
     x->cam_len = x->cam_off = 0;
     x->cam_fid = 0;
     uvc_init_probe(x->uvc_probe);
-    memset(x->ts_contacts, 0, sizeof x->ts_contacts);
-    x->ts_scan = 0;
-    x->ts_buttons = 0;
-    x->ts_tail_move = 0;
-    if (!x->ts_mode_fixed) x->ts_touches = 0; /* a pointer until the guest asks for touches */
-    x->ts_rhead = x->ts_rtail = 0;
-    x->ts_guest_down = 0;
-    x->ts_delivered = 0;
-    x->ts_reqs = 0;
-    x->ts_drops = 0;
+    ts_power_up(x);
     for (int p = 0; p < HV_XHCI_PORTS; p++) x->portsc[p] = port_initial(x, p);
     update_irq(x);
 }
@@ -1913,7 +1940,7 @@ static uint8_t *ts_push(HvXhci *x) {
 static void ts_queue(HvXhci *x, uint32_t ts_ms) {
     uint32_t scan = (ts_ms ? ts_ms : tp_now_ms()) * 10; /* 100 us */
     /* Strictly increasing: reports with the same scan time are parts of one frame to the host. */
-    x->ts_scan = (int32_t)(scan - x->ts_scan) > 0 ? scan : x->ts_scan + 1;
+    x->ts_scan = !x->ts_scan || (int32_t)(scan - x->ts_scan) > 0 ? scan : x->ts_scan + 1;
     if (!ts_configured(x)) {
         /* Nobody is listening (macOS still starting, or it has no use for the device): keep nothing. */
         if (x->ts_drops < 4) {
@@ -1961,13 +1988,25 @@ static void ts_build_pointer(HvXhci *x, uint8_t *out) {
     out[4] = (uint8_t)x->ts_py, out[5] = (uint8_t)(x->ts_py >> 8);
 }
 
+/* The lock, if the touchscreen is plugged in: whether it is can change under a finger (hv_xhci_ts_plug). */
+static int ts_lock(HvXhci *x) {
+    if (!x) return 0;
+    pthread_mutex_lock(&x->mu);
+    if (x->ts_present) return 1;
+    pthread_mutex_unlock(&x->mu);
+    return 0;
+}
+
 void hv_xhci_ts_pointer(HvXhci *x, int px, int py, int buttons) {
-    if (!x || !x->ts_present) return;
     if (px < 0) px = 0;
     if (px > HV_TS_MAX) px = HV_TS_MAX;
     if (py < 0) py = 0;
     if (py > HV_TS_MAX) py = HV_TS_MAX;
-    pthread_mutex_lock(&x->mu);
+    if (!ts_lock(x)) return;
+    if (x->ts_plain) { /* it has no report 3 */
+        pthread_mutex_unlock(&x->mu);
+        return;
+    }
     int same_buttons = (buttons & 7) == x->ts_buttons;
     x->ts_px = px, x->ts_py = py, x->ts_buttons = buttons & 7;
     if (!ts_configured(x)) {
@@ -1995,27 +2034,29 @@ void hv_xhci_ts_pointer(HvXhci *x, int px, int py, int buttons) {
 }
 
 int hv_xhci_ts_mode(HvXhci *x) {
-    if (!x || !x->ts_present || !ts_configured(x)) return HV_TS_MODE_NONE;
-    return x->ts_touches ? HV_TS_MODE_TOUCH : HV_TS_MODE_POINTER;
+    if (!ts_lock(x)) return HV_TS_MODE_NONE;
+    int mode = !ts_configured(x) ? HV_TS_MODE_NONE : x->ts_touches ? HV_TS_MODE_TOUCH : HV_TS_MODE_POINTER;
+    pthread_mutex_unlock(&x->mu);
+    return mode;
 }
 
 void hv_xhci_ts_force_touch(HvXhci *x, int on) {
-    if (!x || !x->ts_present) return;
+    if (!x) return;
     if (!on) hv_xhci_ts_release_all(x, 0); /* nothing stays down when the fingers go elsewhere */
     pthread_mutex_lock(&x->mu);
-    x->ts_mode_fixed = on != 0;
-    x->ts_touches = on != 0;
+    int has = x->ts_present || x->ts_out; /* it holds for a panel that is out for a moment too */
+    if (has) x->ts_mode_fixed = x->ts_touches = on != 0;
     pthread_mutex_unlock(&x->mu);
-    fprintf(stderr, "hengevm: xhci: touchscreen: fingers %s\n", on ? "go to macOS as touches" : "stay with iDream");
+    if (has) fprintf(stderr, "hengevm: xhci: touchscreen: fingers %s\n", on ? "go to macOS as touches" : "stay with iDream");
 }
 
 void hv_xhci_ts_touch(HvXhci *x, int id, int phase, int px, int py, uint32_t ts_ms) {
-    if (!x || !x->ts_present || id < 1 || id > 15) return;
+    if (id < 1 || id > 15) return;
     if (px < 0) px = 0;
     if (px > HV_TS_MAX) px = HV_TS_MAX;
     if (py < 0) py = 0;
     if (py > HV_TS_MAX) py = HV_TS_MAX;
-    pthread_mutex_lock(&x->mu);
+    if (!ts_lock(x)) return;
     struct HvTsContact *c = NULL;
     for (int i = 0; i < HV_TS_FINGERS; i++)
         if (x->ts_contacts[i].in && x->ts_contacts[i].id == id) c = &x->ts_contacts[i];
@@ -2044,8 +2085,7 @@ void hv_xhci_ts_touch(HvXhci *x, int id, int phase, int px, int py, uint32_t ts_
 }
 
 void hv_xhci_ts_frame(HvXhci *x, uint32_t ts_ms) {
-    if (!x || !x->ts_present) return;
-    pthread_mutex_lock(&x->mu);
+    if (!ts_lock(x)) return;
     int any = 0;
     for (int i = 0; i < HV_TS_FINGERS; i++) any |= x->ts_contacts[i].in;
     if (any) ts_queue(x, ts_ms); /* a report without contacts says nothing */
@@ -2054,14 +2094,51 @@ void hv_xhci_ts_frame(HvXhci *x, uint32_t ts_ms) {
 }
 
 void hv_xhci_ts_release_all(HvXhci *x, uint32_t ts_ms) {
-    if (!x || !x->ts_present) return;
-    pthread_mutex_lock(&x->mu);
+    if (!ts_lock(x)) return;
     int any = 0;
     for (int i = 0; i < HV_TS_FINGERS; i++)
         if (x->ts_contacts[i].in) x->ts_contacts[i].down = 0, any = 1;
     if (any) ts_queue(x, ts_ms);
     pthread_mutex_unlock(&x->mu);
     hv_machine_wake(x->m);
+}
+
+int hv_xhci_ts_plug(HvXhci *x, int in, int plain) {
+    if (!x) return 0;
+    in = in != 0, plain = plain != 0;
+    int r = 1, moved = 0;
+    /* The port, the slots and the event ring go with the device lock, as for the guest's own accesses; the
+       touchscreen's reports with x->mu, always taken second. */
+    hv_dev_lock(x->m);
+    pthread_mutex_lock(&x->mu);
+    if (!x->ts_present && !x->ts_out) r = 0;
+    else if (in && x->ts_present) r = x->ts_plain == plain ? 1 : -1;
+    else if (in != x->ts_present) {
+        moved = 1;
+        x->ts_present = in, x->ts_out = !in;
+        if (in) x->ts_plain = plain;
+        ts_power_up(x);
+        if (!in)
+            for (int slot = 1; slot <= HV_XHCI_SLOTS; slot++) {
+                struct HvXhciSlot *s = &x->slots[slot];
+                if (s->dev != 4) continue;
+                /* The guest's to give up (Stop Endpoint, Disable Slot). Until it has, the slot is of a device
+                   that is no longer there, whatever is plugged in next. */
+                s->dev = HV_XHCI_DEV_GONE;
+                s->configured = 0;
+                memset(s->ep_running, 0, sizeof s->ep_running);
+            }
+        /* Disabled and empty (in RxDetect), or connected (in Polling) for the guest to reset. */
+        x->portsc[4] = (x->portsc[4] & (PORT_PP | PORT_CHANGES)) | (port_initial(x, 4) & ~PORT_PP) | PORT_CSC;
+        if (x->usbcmd & 1) port_event(x, 4); /* a halted controller tells when it runs */
+    }
+    pthread_mutex_unlock(&x->mu);
+    hv_dev_unlock(x->m);
+    if (moved) {
+        fprintf(stderr, "hengevm: xhci: touchscreen: %s\n", !in ? "taken out" : plain ? "plugged in, without its mouse" : "plugged in");
+        hv_machine_wake(x->m);
+    }
+    return r;
 }
 
 void hv_xhci_poll(HvXhci *x) {
@@ -2099,8 +2176,9 @@ HvXhci *hv_xhci_create(HvMachine *m, HvPcie *bus) {
         return NULL;
     }
     x->ts_present = ts_on;
+    ts_build_desc(0); /* without one too: a saved Mac can bring one along that the setting no longer gives */
+    ts_build_desc(1);
     if (ts_on) {
-        ts_build_desc();
         /* Experiments without a rebuild: HV_TS_MODE=touch reports fingers whatever the guest asks for (a host
            that reads a panel's touches without setting its device mode), =pointer never does. */
         const char *mode = getenv("HV_TS_MODE");
