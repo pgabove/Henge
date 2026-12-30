@@ -12,8 +12,9 @@
 # touchscreens that Apple didn't build in (the backboardd feature flag SupportExternalTouchscreen, off by default).
 #
 # The tag is gone after every restart of the virtual Mac, so a LaunchDaemon (com.idream.nativetouch) puts it back
-# at the login screen and restarts WindowServer there, before anyone is logged in. If the window server doesn't
-# settle after that, it takes the tag off and stays off from the next start on.
+# at the login screen and restarts WindowServer there, before anyone is logged in. If the window server keeps
+# restarting after that, it takes the tag off. If nobody gets past the login screen two starts in a row, it stays
+# off. Turning iDream's Settings > macOS Touchscreen > Give the Mac a Touchscreen off also stops all of it.
 #
 # No entitlement, no virtual device, nothing that needs System Integrity Protection off.
 # Log: /Users/Shared/idream-native-touch.log
@@ -46,7 +47,9 @@ is_uuid() { echo "$1" | grep -Eq '^[0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f
 panel_there() { ioreg -l -w0 2>/dev/null | grep -q '"iDream Touchscreen"'; }
 
 # What counts is the kernel's copy: WindowServer's own is gone when it restarts.
-stored() { ioreg -l -w0 2>/dev/null | grep displayUUID | grep -q "$1"; }
+stored() {
+    { ioreg -l -w0 -r -c IOHIDDevice; ioreg -l -w0 -r -c IOHIDEventService; } 2>/dev/null | grep displayUUID | grep -q "$1"
+}
 
 console_user() { stat -f %Su /dev/console 2>/dev/null; }
 
@@ -111,7 +114,10 @@ tag() {
     return 1
 }
 
-untag() { hidutil property --matching "$MATCH" --set '{"displayUUID":""}' >>"$LOG" 2>&1; }
+untag() {
+    hidutil property --matching "$MATCH" --set '{"displayUUID":""}' >>"$LOG" 2>&1
+    write_registry "" >>"$LOG" 2>&1
+}
 
 flag_on() {
     mkdir -p "$(dirname "$FLAGS")"
@@ -122,8 +128,11 @@ flag_on() {
     [ "$(/usr/libexec/PlistBuddy -c 'Print :SupportExternalTouchscreen:Enabled' "$FLAGS" 2>/dev/null)" = true ]
 }
 
-# The first helper (idream-touch) needs a permission only Apple gives. macOS stops it every time it starts.
+# The earlier helpers: idream-touch needs a permission only Apple gives, so macOS stops it every time it starts, and
+# idream-touchmode set something that this touchscreen doesn't have.
 drop_old_helper() {
+    launchctl bootout system/com.idream.touchmode 2>/dev/null
+    rm -f /Library/LaunchDaemons/com.idream.touchmode.plist "$DIR/idream-touchmode"
     u="$(console_user)"
     [ -n "$u" ] && [ "$u" != root ] || return 0
     h="$(dscl . -read "/Users/$u" NFSHomeDirectory 2>/dev/null | sed 's/^NFSHomeDirectory: //')"
@@ -158,7 +167,8 @@ set_up() {
     flag_on || say "Could not turn on macOS's switch for external touchscreens; going on without it."
     drop_old_helper
     mkdir -p "$DIR"
-    cp "$0" "$SELF" && echo "$uuid" >"$UUID_FILE" || { say "RESULT: could not copy the files to $DIR."; exit 1; }
+    [ "$0" -ef "$SELF" ] || cp "$0" "$SELF" || { say "RESULT: could not copy the files to $DIR."; exit 1; }
+    echo "$uuid" >"$UUID_FILE"
     chown root:wheel "$DIR" "$SELF" "$UUID_FILE"
     chmod 755 "$DIR" "$SELF"
     rm -f "$PENDING"
@@ -173,6 +183,8 @@ set_up() {
 EOF
     chown root:wheel "$PLIST"
     chmod 644 "$PLIST"
+    echo "To take it out later: sudo sh \"$SELF\" undo"
+    echo "If the login screen ever misbehaves: turn Give the Mac a Touchscreen off in iDream's Settings and start the Mac again."
     say "RESULT: STORED. Restart the virtual Mac now (Apple menu > Restart)."
 }
 
@@ -183,8 +195,11 @@ at_boot() {
     : >"$LOG" 2>/dev/null
     chmod 666 "$LOG" 2>/dev/null
     say "iDream native touch, start of the Mac."
-    if [ -e "$PENDING" ]; then
-        say "RESULT: OFF. The window server did not settle the last time. Run the setup command again to retry."
+    # How many starts in a row have tagged the touchscreen without anyone getting past the login screen since.
+    tries="$(cat "$PENDING" 2>/dev/null)"
+    case "$tries" in "" | *[!0-9]*) tries=0 ;; esac
+    if [ "$tries" -ge 2 ]; then
+        say "RESULT: OFF. The last starts did not get past the login screen. Run the setup command again to retry."
         exit 0
     fi
     uuid="$(cat "$UUID_FILE" 2>/dev/null)"
@@ -196,7 +211,8 @@ at_boot() {
         sleep 2
     done
     sleep 3
-    : >"$PENDING"
+    echo $((tries + 1)) >"$PENDING"
+    sync
     if ! tag "$uuid"; then
         rm -f "$PENDING"
         say "RESULT: NOT STORED at start-up."
@@ -211,27 +227,32 @@ at_boot() {
         say "Someone is logged in already: log out and back in once, and macOS looks at the touchscreen again."
         ;;
     esac
-    # A window server that keeps restarting doesn't like the tag: take it off, and stay off (PENDING is left there).
+    # Someone logged in is the proof that the login screen works. Until then: a window server that keeps restarting
+    # doesn't like the tag, so take it off, and stay off.
     last="" changes=0 n=0
-    while [ $n -lt 30 ]; do
+    while :; do
+        case "$(console_user)" in root | _windowserver | loginwindow | "") ;; *) break ;; esac
         now="$(window_server)"
         if [ -n "$now" ] && [ "$now" != "$last" ]; then changes=$((changes + 1)); last="$now"; fi
-        if [ $changes -gt 4 ]; then
+        if [ $changes -gt 4 ] && [ $n -lt 300 ]; then
+            echo 9 >"$PENDING"
             untag
+            killall -HUP WindowServer
             say "RESULT: OFF. The window server kept restarting, so the tag was taken off."
             exit 0
         fi
         n=$((n + 1))
-        sleep 2
+        if [ $n -lt 300 ]; then sleep 1; else sleep 10; fi
     done
     rm -f "$PENDING"
-    verdict 6m
+    sleep 5
+    verdict
 }
 
-# The last word WindowServer had on the touchscreen.
+# The last word WindowServer had on the touchscreen since this start of the Mac.
 verdict() {
-    lines="$(log show --last "$1" --info --style compact --predicate 'process == "WindowServer" AND eventMessage CONTAINS[c] "digitizer"' 2>/dev/null | grep -i digitizer | grep -v 'eventMessage CONTAINS' | tail -n 12)"
-    [ -n "$lines" ] && echo "$lines" | cut -c1-300 >>"$LOG" 2>/dev/null
+    lines="$(log show --last boot --info --style compact --predicate 'process == "WindowServer" AND eventMessage CONTAINS[c] "digitizer"' 2>/dev/null | grep -i digitizer | grep -v 'eventMessage CONTAINS')"
+    [ -n "$lines" ] && echo "$lines" | tail -n 12 | cut -c1-300 >>"$LOG" 2>/dev/null
     word="$(echo "$lines" | grep -E 'digitizer added for display|no usable displayUUID' | tail -n 1)"
     case "$word" in
     *"digitizer added for display"*) say "RESULT: PASS. macOS took iDream's touchscreen for the Mac's screen." ;;
@@ -248,12 +269,13 @@ check() {
     if panel_there; then echo "iDream's touchscreen: there"; else echo "iDream's touchscreen: NOT there"; fi
     u="$(cat "$UUID_FILE" 2>/dev/null)"
     if [ -n "$u" ] && stored "$u"; then echo "Tag: there ($u)"; else echo "Tag: NOT there"; fi
-    verdict 30m
+    verdict
 }
 
 undo() {
     need_root
     launchctl bootout system/com.idream.nativetouch 2>/dev/null
+    drop_old_helper
     rm -f "$PLIST" "$SELF" "$UUID_FILE" "$PENDING"
     rmdir "$DIR" 2>/dev/null
     /usr/libexec/PlistBuddy -c 'Delete :SupportExternalTouchscreen' "$FLAGS" >/dev/null 2>&1
