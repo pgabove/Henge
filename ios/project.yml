@@ -21,6 +21,8 @@ settings:
     OTHER_CFLAGS:
       - "-mcpu=apple-m1"
     CLANG_C_LANGUAGE_STANDARD: c11
+    # Xcode 26 builds everything but what needs iOS 27's SDK (ExternalMacDisplay.swift).
+    "SWIFT_ACTIVE_COMPILATION_CONDITIONS[sdk=iphoneos26*]": "$(inherited) IDREAM_IOS26_SDK"
 
 packages:
   StosSign:
