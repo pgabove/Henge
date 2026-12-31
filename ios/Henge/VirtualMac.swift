@@ -139,6 +139,9 @@ struct VirtualMac: Identifiable, Codable, Hashable {
     /// Set while macOS is being updated from inside this Mac (MacUpdate.swift).
     var updating: Bool?
 
+    /// The files that make macOS set itself up are on this Mac's disk since it was installed (MacSetup.swift).
+    var setsItselfUp: Bool?
+
     // Persistent Mac hardware identity for Apple ID / Apple Music / iCloud
     var hardwareProductName: String?
     var hardwareModelID: String?

@@ -138,7 +138,7 @@ struct SettingsView: View {
                             .font(.footnote).foregroundStyle(.secondary)
                         if macTouchscreen {
                             Toggle(L10n.text("Native Touch (Touchscreen MacBook Pro Style)"), isOn: $macTouchscreenForce)
-                            Text(L10n.text("Fingers go to macOS as real touches, the way the touchscreen MacBook Pro gets them: tap, scroll, pinch, long press, and the Dock and Mission Control. macOS 27 only takes a touchscreen tagged with its display, so set that up once inside macOS: Details > Terminal Commands > Set Up Native Touch. Without it, touches do nothing. You can turn this on and off while a Mac runs, under Details."))
+                            Text(L10n.text("Fingers go to macOS as real touches, the way the touchscreen MacBook Pro gets them: tap, scroll, pinch, long press, and the Dock and Mission Control. A Mac installed with this version sets that up by itself, and turns this on once it works. For an older Mac, use Details > Mac Setup > Set Up This Mac once; without it, touches do nothing. You can turn this on and off while a Mac runs, under Details."))
                                 .font(.footnote).foregroundStyle(.secondary)
                         }
                     }

@@ -78,6 +78,21 @@ char *henge_share_take_clipboard(void);
 long henge_share_agent_seen(void);
 int henge_share_agent_legacy(void);
 void henge_vm_set_location(double lat, double lon, double alt, double acc, double ts);
+/* What a new Mac sets up by itself, and what it says came of it (host/share.h, tools/idream-setup.sh).
+   henge_share_setup_status returns a malloc'd string, or NULL; henge_share_setup_seen seconds, or -1. The two plists
+   are the exact contents of the files that go on the Mac's Data volume before its first start. */
+void henge_share_set_timezone(const char *id);
+void henge_share_set_keep_updates(int keep);
+void henge_share_set_location_allowed(int on);
+char *henge_share_setup_status(void);
+long henge_share_setup_seen(void);
+const char *henge_setup_daemon_plist(void);
+const char *henge_touch_flag_plist(void);
+/* Puts them there, in the disk image of a Mac that was just installed, never started, and is not running
+   (host/apfs_add.h). 0, or -1 with nothing changed and why in one line. henge_disk_recover_setup takes back what an
+   interrupted one left half written: before every start; -1 means the disk must not be used. */
+int henge_disk_add_setup(const char *disk, char *why, size_t why_len);
+int henge_disk_recover_setup(const char *disk, char *why, size_t why_len);
 typedef void (*henge_mdns_tx_cb)(const uint8_t *payload, uint32_t len);
 void henge_vm_set_mdns_handler(henge_mdns_tx_cb cb);
 void henge_vm_inject_mdns_ipv4(const uint8_t *payload, uint32_t len, uint32_t src_ip_be, uint16_t src_port);

@@ -24,6 +24,13 @@ enum Sharing {
         // A Unix socket's path can't be long, so the short temporary folder.
         let socket = (NSTemporaryDirectory() as NSString).appendingPathComponent("s.sock")
         henge_vm_share(folder.path, socket, Bundle.main.path(forResource: "henge-agent", ofType: "gz"))
+        tellTimeZone()
+    }
+
+    /// The iPad's time zone, for the Mac's own setup (MacSetup.swift): before a start, and whenever it changes.
+    static func tellTimeZone() {
+        TimeZone.resetSystemTimeZone()
+        henge_share_set_timezone(MacTimeZone.identifier)
     }
 
     /// The helper asks the server for news at most 25 s apart.
@@ -84,8 +91,10 @@ final class LocationForwarder: NSObject, CLLocationManagerDelegate {
     private override init() {
         super.init()
         manager.delegate = self
-        manager.desiredAccuracy = kCLLocationAccuracyBest
-        manager.distanceFilter = 5
+        // Enough for Weather, Maps and "near me", and the GPS doesn't have to stay on for it. The Mac is told of
+        // another place once it is some hundred metres away (host/share.c).
+        manager.desiredAccuracy = kCLLocationAccuracyHundredMeters
+        manager.distanceFilter = 100
     }
 
     func start() {
@@ -93,14 +102,26 @@ final class LocationForwarder: NSObject, CLLocationManagerDelegate {
             self.active = true
             switch self.manager.authorizationStatus {
             case .notDetermined:
+                HengeLog.log("location", "asking whether iDream may use this device's location")
                 self.manager.requestWhenInUseAuthorization()
             case .authorizedWhenInUse, .authorizedAlways:
-                self.manager.startUpdatingLocation()
-                if let loc = self.manager.location { self.push(loc) }
+                self.forward()
             default:
-                break
+                self.refused()
             }
         }
+    }
+
+    private func forward() {
+        henge_share_set_location_allowed(1)
+        manager.startUpdatingLocation()
+        if let loc = manager.location { push(loc) }
+    }
+
+    /// The Mac then goes back to not knowing where it is.
+    private func refused() {
+        henge_share_set_location_allowed(0)
+        HengeLog.log("location", "this device's Settings don't let iDream use its location")
     }
 
     func stop() {
@@ -112,10 +133,15 @@ final class LocationForwarder: NSObject, CLLocationManagerDelegate {
 
     func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
         guard active else { return }
-        if manager.authorizationStatus == .authorizedWhenInUse || manager.authorizationStatus == .authorizedAlways {
-            manager.startUpdatingLocation()
-            if let loc = manager.location { push(loc) }
+        switch manager.authorizationStatus {
+        case .authorizedWhenInUse, .authorizedAlways: forward()
+        case .notDetermined: break
+        default: refused()
         }
+    }
+
+    func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {
+        HengeLog.log("location", "no position yet: \(error.localizedDescription)")
     }
 
     func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {

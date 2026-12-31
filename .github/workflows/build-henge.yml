@@ -17,7 +17,7 @@ on:
 jobs:
   lab:
     runs-on: ${{ inputs.runner || 'xcode-27' }}
-    timeout-minutes: 90
+    timeout-minutes: 355
     steps:
       - uses: actions/checkout@v4
       - name: APFS lab

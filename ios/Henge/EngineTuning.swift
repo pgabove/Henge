@@ -14,6 +14,8 @@ enum EngineTuning {
     /// its fingers go to macOS even when macOS has not asked the panel for them (HV_TS_MODE=touch).
     static let macTouchscreenKey = "idream.macTouchscreen"
     static let macTouchscreenForceKey = "idream.macTouchscreen.forceTouches"
+    /// The Macs on which native touch has worked, and was switched on for the first time (SessionView.followSetup).
+    static let nativeTouchSeenKey = "idream.macTouchscreen.worksOn"
 
     /// How this iDream starts out on a new install: the settings the touchscreen Mac was tested with. Anything chosen
     /// in Settings wins.

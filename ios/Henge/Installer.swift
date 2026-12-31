@@ -267,6 +267,18 @@ final class Installer: NSObject, ObservableObject {
                 phase = .installing
                 try await install(mac, ipsw: ipsw, cpus: cpus, externalStagingRoot: externalStagingRoot,
                                   validating: installDriveTarget)
+                // The Mac has stopped, its disk is written out, and it has never started: now or never.
+                var setup = "It sets itself up at its first start: time zone, location, native touch and the shared folder."
+                if let why = await MacSetup.addToNewMac(disk: mac.disk) {
+                    HengeLog.log("install", "\(name): the automatic setup could not be added: \(why)")
+                    setup = "Its automatic setup could not be added (\(why)). Once macOS is running, use Set Up This Mac in Details."
+                } else {
+                    if var listed = Machines.shared.all.first(where: { $0.id == mac.id }) {
+                        listed.setsItselfUp = true
+                        Machines.shared.update(listed)
+                    }
+                    HengeLog.log("install", "\(name): sets itself up at its first start")
+                }
                 if !keepImage && RestoreImageValidation.isManagedFile(ipsw, in: imageDirectory) {
                     let approvedRoot = installDriveTarget?.rootURL ?? Machines.root
                     _ = try? MachineStorageSafety.removeRegularFile(ipsw, approvedRoot: approvedRoot,
@@ -280,11 +292,11 @@ final class Installer: NSObject, ObservableObject {
                 HengeLog.log("install", "\(name): installed \(release.name) (mode=\(mode.rawValue))")
                 switch mode {
                 case .internalOnly:
-                    phase = .done("Installed \(release.name) to \"\(name)\". Swipe up from the App Switcher to completely close iDream, then reopen it to tap Start.")
+                    phase = .done("Installed \(release.name) to \"\(name)\". \(setup) Swipe up from the App Switcher to completely close iDream, then reopen it to tap Start.")
                 case .externalStaging:
-                    phase = .done("Installed \(release.name) to \"\(name)\" (internal storage) and automatically cleared temporary installer files from \(driveName). You can now unplug the drive. Swipe up from the App Switcher to completely close iDream, then reopen it to tap Start.")
+                    phase = .done("Installed \(release.name) to \"\(name)\" (internal storage) and automatically cleared temporary installer files from \(driveName). \(setup) You can now unplug the drive. Swipe up from the App Switcher to completely close iDream, then reopen it to tap Start.")
                 case .externalFull:
-                    phase = .done("Installed \(release.name) completely on \"\(name)\" (External SSD: \(driveName)) and automatically cleared temporary installer files. Make sure the drive stays connected before booting and safely eject before unplugging. Swipe up from the App Switcher to completely close iDream, then reopen it to tap Start.")
+                    phase = .done("Installed \(release.name) completely on \"\(name)\" (External SSD: \(driveName)) and automatically cleared temporary installer files. \(setup) Make sure the drive stays connected before booting and safely eject before unplugging. Swipe up from the App Switcher to completely close iDream, then reopen it to tap Start.")
                 }
             } catch {
                 HengeLog.log("install", "failed: \(error.localizedDescription)")

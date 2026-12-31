@@ -73,7 +73,7 @@
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>iDream needs Local Network access to pair with this device and enable computer-free JIT acceleration.</string>
 	<key>NSLocationWhenInUseUsageDescription</key>
-	<string>iDream needs Location access to forward your iPad GPS coordinates to Find My and Maps in your virtual Mac.</string>
+	<string>iDream tells your virtual Mac where this device is, so that Weather, Maps and other apps in macOS know it too.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>iDream needs Microphone access to pass live audio input into your virtual Mac.</string>
 	<key>UIApplicationSceneManifest</key>

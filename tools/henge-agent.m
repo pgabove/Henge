@@ -1,13 +1,10 @@
-// Runs inside macOS on a Henge/iDream virtual Mac, as a LaunchAgent. It keeps the clipboard and GPS location
-// in step with the device, and keeps the shared folder mounted.
+// Runs inside macOS on a Henge/iDream virtual Mac, as a LaunchAgent. It keeps the clipboard in step with the device,
+// and keeps the shared folder mounted. Where the device is takes root to tell macOS: tools/idream-setup.sh does that.
 #import <AppKit/AppKit.h>
-#import <CoreLocation/CoreLocation.h>
 #include <arpa/inet.h>
-#include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <netinet/in.h>
-#include <objc/message.h>
 #include <poll.h>
 #include <stdatomic.h>
 #include <sys/socket.h>
@@ -28,7 +25,8 @@ static void agentLog(NSString *msg) {
     if ([attrs[NSFileSize] unsignedLongLongValue] > 256 * 1024) {
         [fm removeItemAtPath:path error:NULL];
     }
-    NSString *line = [NSString stringWithFormat:@"[%@] %@\n", [NSDate date], msg];
+    if (msg.length > 200) msg = [[msg substringToIndex:200] stringByAppendingString:@"..."];
+    NSString *line = [NSString stringWithFormat:@"[%@] %@\n", [NSDate date], [msg stringByReplacingOccurrencesOfString:@"\n" withString:@" "]];
     NSData *data = [line dataUsingEncoding:NSUTF8StringEncoding];
     if (!data) return;
     NSFileHandle *fh = [NSFileHandle fileHandleForWritingAtPath:path];
@@ -112,70 +110,6 @@ static void followDevice(void) {
             [board setString:text forType:NSPasteboardTypeString];
             lastChange = board.changeCount;
         });
-    }
-}
-
-static void applySimulatedLocation(double lat, double lon, double alt, double acc, double ts) {
-    static id sim = nil;
-    static Class clLocClass = Nil;
-    static dispatch_once_t onceToken;
-    dispatch_once(&onceToken, ^{
-        dlopen("/System/Library/Frameworks/CoreLocation.framework/CoreLocation", RTLD_LAZY);
-        clLocClass = NSClassFromString(@"CLLocation");
-        Class simClass = NSClassFromString(@"CLSimulationManager");
-        if (simClass) {
-            sim = ((id (*)(id, SEL))objc_msgSend)((id)simClass, sel_registerName("alloc"));
-            sim = ((id (*)(id, SEL))objc_msgSend)(sim, sel_registerName("init"));
-        }
-    });
-    if (!sim || !clLocClass) return;
-    NSDate *date = ts > 0 ? [NSDate dateWithTimeIntervalSince1970:ts] : [NSDate date];
-    CLLocationCoordinate2D coord = CLLocationCoordinate2DMake(lat, lon);
-    id loc = ((id (*)(id, SEL))objc_msgSend)((id)clLocClass, sel_registerName("alloc"));
-    loc = ((id (*)(id, SEL, CLLocationCoordinate2D, CLLocationDistance, CLLocationAccuracy, CLLocationAccuracy, NSDate *))objc_msgSend)(
-        loc,
-        sel_registerName("initWithCoordinate:altitude:horizontalAccuracy:verticalAccuracy:timestamp:"),
-        coord, alt, acc > 0 ? acc : 5.0, 10.0, date);
-    if (!loc) return;
-    ((void (*)(id, SEL))objc_msgSend)(sim, sel_registerName("stopLocationSimulation"));
-    ((void (*)(id, SEL))objc_msgSend)(sim, sel_registerName("clearSimulatedLocations"));
-    SEL setRepeat = sel_registerName("setLocationRepeatBehavior:");
-    if ([sim respondsToSelector:setRepeat]) {
-        ((void (*)(id, SEL, NSInteger))objc_msgSend)(sim, setRepeat, 1);
-    }
-    SEL setDelivery = sel_registerName("setLocationDeliveryBehavior:");
-    if ([sim respondsToSelector:setDelivery]) {
-        ((void (*)(id, SEL, NSInteger))objc_msgSend)(sim, setDelivery, 2);
-    }
-    ((void (*)(id, SEL, id))objc_msgSend)(sim, sel_registerName("appendSimulatedLocation:"), loc);
-    ((void (*)(id, SEL))objc_msgSend)(sim, sel_registerName("flush"));
-    ((void (*)(id, SEL))objc_msgSend)(sim, sel_registerName("startLocationSimulation"));
-}
-
-static void followLocation(void) {
-    unsigned long seq = 0;
-    for (;;) {
-        int status = 0;
-        unsigned long now = seq;
-        NSData *body = request(@"GET", [NSString stringWithFormat:@"/.idream/location?since=%lu", seq], nil, &status, &now);
-        if (!body) {
-            sleep(5);
-            continue;
-        }
-        if (status == 200 && now != seq && body.length > 0) {
-            seq = now;
-            NSDictionary *dict = [NSJSONSerialization JSONObjectWithData:body options:0 error:NULL];
-            if ([dict isKindOfClass:[NSDictionary class]]) {
-                double lat = [dict[@"latitude"] doubleValue];
-                double lon = [dict[@"longitude"] doubleValue];
-                double alt = [dict[@"altitude"] doubleValue];
-                double acc = [dict[@"horizontalAccuracy"] doubleValue];
-                double ts = [dict[@"timestamp"] doubleValue];
-                dispatch_async(dispatch_get_main_queue(), ^{
-                    applySimulatedLocation(lat, lon, alt, acc, ts);
-                });
-            }
-        }
     }
 }
 
@@ -345,11 +279,13 @@ static void keepMounted(void) {
 }
 
 int main(void) {
+    // Setup Assistant and the like: no person, so nothing to share. launchd would start it again if it ended.
+    if (getuid() < 500)
+        for (;;) pause();
     @autoreleasepool {
-        agentLog(@"agent started (idream v2)");
+        agentLog(@"agent started (idream v3)");
         lastChange = NSPasteboard.generalPasteboard.changeCount;
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{ followDevice(); });
-        dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{ followLocation(); });
         keepMounted();
         [NSTimer scheduledTimerWithTimeInterval:1 repeats:YES block:^(NSTimer *timer) { (void)timer; checkClipboard(); }];
         [NSTimer scheduledTimerWithTimeInterval:3 repeats:YES block:^(NSTimer *timer) { (void)timer; keepMounted(); }];
