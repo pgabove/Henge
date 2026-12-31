@@ -579,7 +579,7 @@ static int wanted(void) { /* the two files the app adds, of random length */
 }
 
 static void test_random(int disks, uint64_t first) {
-    int splits = 0, maps = 0, steps = 0;
+    int splits = 0, maps = 0, steps = 0, fulls = 0;
     for (int s = 0; s < disks; s++) {
         uint64_t seed = first + (uint64_t)s;
         D d;
@@ -602,6 +602,17 @@ static void test_random(int disks, uint64_t first) {
             want[0].len--;
             CHECK(hv_apfs_add(disk, want, count, why, sizeof why) != 0 && same(after, m), "another file under the same name, seed %llu", (unsigned long long)seed);
             want[0].len++;
+            if (s % 10 == 5) { /* no room on the host, at every write */
+                for (int k = 0;; k++) {
+                    spill(before, n);
+                    hv_apfs_test_fail = k;
+                    int e = hv_apfs_add(disk, want, count, why, sizeof why), hit = hv_apfs_test_fail < 0;
+                    hv_apfs_test_fail = -1;
+                    if (!hit) { CHECK(e == 0, "no write failed, seed %llu: %s", (unsigned long long)seed, why); break; }
+                    CHECK(e != 0 && same(before, n) && !hv_apfs_undo_pending(disk), "write %d failed, seed %llu", k, (unsigned long long)seed);
+                    fulls++;
+                }
+            }
             if (s % 10 == 0) { /* cut short at every step, then taken back */
                 for (die_at = 0;; die_at++) {
                     spill(before, n);
@@ -642,7 +653,7 @@ static void test_random(int disks, uint64_t first) {
         free(before);
         drop(&d);
     }
-    printf("%d random disks: %d new tree nodes, %d new map nodes, %d interrupted writes taken back\n", disks, splits, maps, steps);
+    printf("%d random disks: %d new tree nodes, %d new map nodes, %d interrupted and %d failed writes taken back\n", disks, splits, maps, steps, fulls);
 }
 
 /* Many files in new and old folders, several times over on the same disk, so that its tree keeps growing. */

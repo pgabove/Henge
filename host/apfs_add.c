@@ -174,6 +174,7 @@ typedef struct {
 #ifdef HV_APFS_TEST
 void (*hv_apfs_test_step)(int step);
 HvApfsStats hv_apfs_stats;
+int hv_apfs_test_fail = -1;
 static int test_step;
 #define STEP() do { if (hv_apfs_test_step) hv_apfs_test_step(test_step++); } while (0)
 #else
@@ -205,6 +206,9 @@ static int read_all(int fd, void *buf, size_t n, uint64_t off) {
 }
 static int write_all(int fd, const void *buf, size_t n, uint64_t off) {
     const uint8_t *p = buf;
+#ifdef HV_APFS_TEST
+    if (hv_apfs_test_fail >= 0 && hv_apfs_test_fail-- == 0) { errno = ENOSPC; return -1; }
+#endif
     while (n) {
         ssize_t r = pwrite(fd, p, n, (off_t)off);
         if (r < 0 && errno == EINTR) continue;
@@ -1508,9 +1512,9 @@ out:
 
 /* ---- writing, and taking it back ---- */
 
-/* The undo file: 64 bytes (magic, how many blocks, the checkpoint, the container and its UUID), then for each
-   block its place in the image and what was there, then a checksum over all of it. It appears under its name
-   only once it is complete and on the disk. */
+/* The undo file: 64 bytes (a checksum over all of it, magic, how many blocks, the checkpoint, the container and
+   its UUID), then for each block its place in the image and what was there. It appears under its name only
+   once it is complete and on the disk. */
 #define UNDO_MAGIC "HVAPFSU1"
 
 static int undo_path(const char *disk, const char *end, char *out, size_t n) {
@@ -1528,7 +1532,7 @@ static void sync_dir(const char *path) {
 static int write_out(Ctx *c, const char *disk) {
     char undo[4096], tmp[4096];
     if (undo_path(disk, ".apfs-undo", undo, sizeof undo) != 0 || undo_path(disk, ".apfs-undo.tmp", tmp, sizeof tmp) != 0) return no(c, "the disk's path is too long");
-    size_t len = 64 + (size_t)c->nblk * (8 + BS) + 8;
+    size_t len = 64 + (size_t)c->nblk * (8 + BS);
     uint8_t *j = calloc(1, len), b[BS];
     int fd = -1, r = -1, wrote = 0;
     if (!j) return no(c, "out of memory");
@@ -1554,12 +1558,13 @@ static int write_out(Ctx *c, const char *disk) {
 
     fd = open(disk, O_RDWR | O_CLOEXEC);
     if (fd < 0) { no(c, "the disk could not be opened for writing: %s", strerror(errno)); goto back; }
+    for (int i = 0; i < c->nblk; i++)
+        if (read_all(fd, b, BS, c->base + c->blk[i].addr * BS) != 0 || memcmp(b, c->blk[i].old, BS) != 0) { no(c, "something else is changing the disk"); goto back; }
     /* New blocks first: should the iPad be out of space, that shows before anything in use has changed. */
     for (int pass = 1; pass >= 0; pass--)
         for (int i = 0; i < c->nblk; i++) {
             Block *k = &c->blk[i];
             if (k->fresh != pass) continue;
-            if (read_all(fd, b, BS, c->base + k->addr * BS) != 0 || memcmp(b, k->old, BS) != 0) { no(c, "something else is changing the disk"); goto back; }
             STEP();
             wrote = 1;
             if (write_all(fd, k->cur, BS, c->base + k->addr * BS) != 0) { no(c, "the disk could not be written: %s", strerror(errno)); goto back; }
@@ -1608,7 +1613,7 @@ int hv_apfs_recover(const char *disk, char *why, size_t why_len) {
         else no(c, "the undo file could not be opened: %s", strerror(errno));
         goto out;
     }
-    if (fstat(fd, &st) != 0 || st.st_size < 72 || st.st_size > 64 << 20 || !(j = malloc((size_t)st.st_size)) || read_all(fd, j, (size_t)st.st_size, 0) != 0) {
+    if (fstat(fd, &st) != 0 || st.st_size < 64 || st.st_size > 64 << 20 || !(j = malloc((size_t)st.st_size)) || read_all(fd, j, (size_t)st.st_size, 0) != 0) {
         no(c, "the undo file could not be read");
         goto out;
     }
@@ -1616,7 +1621,7 @@ int hv_apfs_recover(const char *disk, char *why, size_t why_len) {
     fd = -1;
     size_t len = (size_t)st.st_size;
     uint64_t n = g64(j + 16);
-    if (memcmp(j + 8, UNDO_MAGIC, 8) != 0 || n > len / (8 + BS) || len != 64 + n * (8 + BS) + 8 || !sum_ok(j, len)) { no(c, "the undo file is damaged"); goto out; }
+    if (memcmp(j + 8, UNDO_MAGIC, 8) != 0 || n > len / (8 + BS) || len != 64 + n * (8 + BS) || !sum_ok(j, len)) { no(c, "the undo file is damaged"); goto out; }
     uint64_t base = g64(j + 32);
     if ((fd = open(disk, O_RDWR | O_CLOEXEC)) < 0) {
         if (errno == ENOENT) { unlink(undo); r = 0; } /* the Mac it was for is gone */

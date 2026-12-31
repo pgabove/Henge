@@ -46,6 +46,8 @@ int hv_apfs_check(const char *disk, const HvApfsFile *files, int count, char *wh
 #ifdef HV_APFS_TEST
 /* Tests: called before every step that changes something on the host's disk, with its number from 0 on. */
 extern void (*hv_apfs_test_step)(int step);
+/* Tests: this many more writes work, then one fails as if the iPad were full. -1: none fails. */
+extern int hv_apfs_test_fail;
 /* Tests: what the last hv_apfs_add did. */
 typedef struct { int blocks, fs_nodes, map_nodes, records; } HvApfsStats;
 extern HvApfsStats hv_apfs_stats;
