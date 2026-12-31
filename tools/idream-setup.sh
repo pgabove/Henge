@@ -470,6 +470,10 @@ location_in_use() {
         grep -v 'eventMessage CONTAINS' | grep -q 'simulated location from defaults'
 }
 
+# Those settings lie where macOS's privacy protection wants Full Disk Access from whoever writes there itself. Where
+# it wants that of this script too, the list of such grants, which is guarded the same way, can't be read either.
+full_disk_access() { head -c 1 "/Library/Application Support/com.apple.TCC/TCC.db" >/dev/null 2>&1; }
+
 location_back() {
     [ -f "$STATE/location.before" ] || return 0
     while read -r key old; do
@@ -511,8 +515,10 @@ step_location() {
 }
 
 take_location() { # LAT, LON and ACC, from follow
-    if [ "$SAID_location" = "off in System Settings" ]; then
+    # Switched off since: that is someone's choice. The first time it isn't, a new Mac just hasn't got it on.
+    if [ -s "$STATE/location" ] && [ "$(location_key LocationServicesEnabled 2>/dev/null)" = 0 ]; then
         AT="$LAT,$LON"
+        note location ok "off in System Settings"
         return
     fi
     gap=$((AT_TIME + 120 - $(date +%s))) # on the move: not again and again
@@ -532,7 +538,7 @@ take_location() { # LAT, LON and ACC, from follow
         (umask 077 && echo "$AT" >"$STATE/location")
         note location restart "restart once"
         ;;
-    *) note location bad "macOS did not take it" ;;
+    *) if full_disk_access; then note location bad "macOS did not take it"; else note location bad "needs Full Disk Access"; fi ;;
     esac
 }
 
@@ -642,6 +648,8 @@ set_up() {
             [ "$HOW_touch" = wait ] || break
         done
     fi
+    [ "$SAID_location" != "needs Full Disk Access" ] ||
+        say "For location: turn on Terminal in System Settings > Privacy & Security > Full Disk Access, quit Terminal, and run this once more."
     tell
     start_job system "$PLIST" || say "macOS did not start the part that keeps this up to date. It starts with the Mac."
     case "$SUMMARY" in
