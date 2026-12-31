@@ -1,6 +1,7 @@
 #!/bin/bash
 # Lab: how Apple's restore program makes the Data volume: messages in the program itself, read from Apple's image (only the parts needed), nothing kept.
 cd "$(dirname "$0")"; exec 2>&1; . ./params; W=/tmp/r; mkdir -p $W; sw_vers | tr '\n' ' '; echo
+bash ./check.sh | sed "s/^/check: /"
 python3 - "${IPSW:-https://updates.cdn-apple.com/2026FallFCS/b4fd2908-58c9-4027-b19b-0a631089ba22/UniversalMac_27.3.1_26C91_Restore.ipsw}" $W <<'P' || exit 1
 import io, plistlib, subprocess, sys, zipfile
 url, W = sys.argv[1:]
