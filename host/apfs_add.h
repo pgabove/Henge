@@ -24,8 +24,9 @@ typedef struct {
     uint16_t mode; /* permission bits, 0644. The owner is root:wheel. */
 } HvApfsFile;
 
-/* What fits in one attribute that the file system keeps inside its tree. */
-#define HV_APFS_FILE_MAX 3787
+/* macOS takes no com.apple.decmpfs of more than 3802 bytes (a longer one reads as an empty file), and 17 of
+   those are not contents. */
+#define HV_APFS_FILE_MAX 3785
 #define HV_APFS_FILES_MAX 32
 
 /* 0 = every file is there now (one that already was, byte for byte and with the same owner and mode, is left
