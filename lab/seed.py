@@ -3,6 +3,7 @@
 import os, shutil, sys
 A, B = sys.argv[1:3]; n = 0
 for d, ds, fs in os.walk(A):
+    if n > 12000: break
     t = os.path.join(B, os.path.relpath(d, A))
     for x in list(ds):
         p, q = os.path.join(d, x), os.path.join(t, x)
