@@ -1,6 +1,6 @@
 #!/bin/bash
 # Lab: host/apfs_add.c against Apple's own APFS, on disks Apple's tools made and our own made-up files fill.
-cd "$(dirname "$0")"; L="$PWD"; mkdir -p b
+cd "$(dirname "$0")"; L="$PWD"; mkdir -p b; . ./params; [ "$MODE" = real ] && exec bash ./real.sh
 [ "$(id -u)" = 0 ] || exec sudo bash "$L/run.sh"
 exec 2>&1; . ./params; sw_vers | tr '\n' ' '; echo; 
 al() { perl -e "alarm shift; exec @ARGV" "$@"; }; export -f al
