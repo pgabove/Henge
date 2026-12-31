@@ -99,6 +99,10 @@ enum { OBJ_BUFFER = 1, OBJ_TEXTURE = 2, OBJ_FUNCTION = 6, OBJ_SERIALIZED = 7, OB
 @interface HvObject : NSObject {
 @public
     id object;
+    /* A compute pipeline: what it was made from, and the same made for bigger threadgroups (fitComputeGroup). */
+    MTLComputePipelineDescriptor *compute_descriptor;
+    NSMutableDictionary<NSNumber *, id<MTLComputePipelineState>> *compute_variants;
+    uint32_t compute_failures;
     uint32_t entry[3];
     /* A buffer's guest pages, mapped contiguously. */
     uint8_t *mapped;
@@ -188,6 +192,8 @@ enum { OBJ_BUFFER = 1, OBJ_TEXTURE = 2, OBJ_FUNCTION = 6, OBJ_SERIALIZED = 7, OB
     NSMutableData *command_cache; /* serial worker only */
     double encode_time, gpu_wait_time;
     BOOL pipeline_set; /* in the open encoder */
+    HvObject *bound_compute; /* the guest's compute pipeline there, and the state set for it */
+    id<MTLComputePipelineState> active_compute;
     BOOL tess_factors; /* so is a tessellation factor buffer */
     uint32_t pre_raster_samples, pre_imageblock, pre_threadgroup, pre_tile_w, pre_tile_h; /* for the next pass */
     BOOL tracing; /* HV_PVG_TRACE_FILE exists: say what each exec draws */
@@ -549,7 +555,7 @@ static MTLTextureDescriptor *descriptor_v2(const uint8_t *d) {
     return [library newFunctionWithName:library.functionNames.firstObject];
 }
 
-- (id)makeSerialized:(uint64_t)at length:(uint32_t)size task:(uint32_t)task {
+- (id)makeSerialized:(uint64_t)at length:(uint32_t)size task:(uint32_t)task object:(HvObject *)o {
     NSMutableData *all = [NSMutableData dataWithLength:size];
     if (hv_pvg_lite_task_read(lite, task, at, all.mutableBytes, size)) return nil;
     const uint32_t *w = all.bytes;
@@ -601,7 +607,10 @@ static MTLTextureDescriptor *descriptor_v2(const uint8_t *d) {
         NSError *err = nil;
         id state = [device newComputePipelineStateWithDescriptor:descriptor options:MTLPipelineOptionNone reflection:nil error:&err];
         if (!state) [self complain:[NSString stringWithFormat:@"compute pipeline: %@", err.localizedDescription]];
-        else objc_setAssociatedObject(state, "hvname", [NSString stringWithFormat:@"compute %@", [[descriptor computeFunction] name]], OBJC_ASSOCIATION_RETAIN);
+        else {
+            o->compute_descriptor = descriptor;
+            objc_setAssociatedObject(state, "hvname", [NSString stringWithFormat:@"compute %@", [[descriptor computeFunction] name]], OBJC_ASSOCIATION_RETAIN);
+        }
         return state;
     }
     if (tag == 3) { /* sampler: {tag, size, ref, bits, lod min, lod max, ...} */
@@ -1299,7 +1308,7 @@ static uint32_t *surface_pages(HvPvgLite *lite, uint32_t list, uint64_t n) {
     case OBJ_TEXTURE: case 3: /* 3: macOS 13's driver, the same {length, page, layout, mips, record} entry */
         [self makeTexture:o at:at size:size task:task]; break;
     case OBJ_FUNCTION: o->object = [self makeFunction:at task:task]; break;
-    case OBJ_SERIALIZED: o->object = [self makeSerialized:at length:size task:task]; break;
+    case OBJ_SERIALIZED: o->object = [self makeSerialized:at length:size task:task object:o]; break;
     case OBJ_LINEAR_TEXTURE: case 9: [self makeLinearTexture:o at:at size:size task:task]; break;
     case 13: [self makeHeap:o at:at task:task]; break;
     case 14: [self makeHeapBuffer:o at:at task:task]; break;
@@ -1970,6 +1979,44 @@ typedef struct {
     }
 }
 
+/* The guest can dispatch groups of 32x32 threads with a pipeline this GPU's compiler made for fewer: it picks the
+   registers a thread gets, and with them the limit, by itself. Past that limit Metal promises nothing, and an M1
+   leaves the target untouched (macOS 27's window shadows came out blocky). So ask the compiler for the group the
+   guest uses, once for each size. Where it cannot do it, the dispatch goes out as it always did. */
+- (void)fitComputeGroup:(MTLSize)group encoder:(id<MTLComputeCommandEncoder>)encoder {
+    HvObject *o = bound_compute;
+    id<MTLComputePipelineState> state = o ? o->object : nil;
+    NSUInteger xy, threads;
+    if (!state || __builtin_mul_overflow(group.width, group.height, &xy) || __builtin_mul_overflow(xy, group.depth, &threads)) return;
+    if (threads > state.maxTotalThreadsPerThreadgroup) {
+        NSNumber *key = @(threads);
+        id<MTLComputePipelineState> wide = o->compute_variants[key];
+        MTLSize limit = device.maxThreadsPerThreadgroup;
+        if (!wide && o->compute_descriptor && o->compute_failures < 3 &&
+            group.width <= limit.width && group.height <= limit.height && group.depth <= limit.depth) {
+            MTLComputePipelineDescriptor *desc = [o->compute_descriptor copy];
+            desc.maxTotalThreadsPerThreadgroup = threads;
+            NSError *error = nil;
+            wide = [device newComputePipelineStateWithDescriptor:desc options:MTLPipelineOptionNone reflection:nil error:&error];
+            if (wide.maxTotalThreadsPerThreadgroup < threads) wide = nil;
+            static int told;
+            if (told++ < 20)
+                fprintf(stderr, "hengevm: pvg-metal: compute %s: %lu threads a group, made for %lu: %s\n", desc.computeFunction.name.UTF8String ?: "?",
+                        (unsigned long)threads, (unsigned long)state.maxTotalThreadsPerThreadgroup,
+                        wide ? "made again for them" : error ? error.localizedDescription.UTF8String : "not possible here");
+            if (wide) {
+                if (!o->compute_variants) o->compute_variants = [NSMutableDictionary dictionary];
+                o->compute_variants[key] = wide;
+            } else o->compute_failures++; /* a few tries, for it may pass: never a compile in every frame */
+        }
+        if (wide) state = wide;
+    }
+    if (state != active_compute) {
+        [encoder setComputePipelineState:state];
+        active_compute = state;
+    }
+}
+
 /* Compute calls. Tags start at 200. */
 - (void)compute:(id<MTLComputeCommandEncoder>)e tag:(uint32_t)tag rec:(Rec)r task:(uint32_t)task {
     if (!pipeline_set && (tag == 200 || tag == 202)) return;
@@ -1997,7 +2044,9 @@ typedef struct {
         break;
     }
     case 208: {
-        id state = [self get:U32(0) task:task];
+        bound_compute = [self object:U32(0) task:task];
+        id state = bound_compute ? bound_compute->object : nil;
+        active_compute = state;
         if (state) [e setComputePipelineState:state];
         pipeline_set = state != nil;
         if (tracing) fprintf(stderr, "trace:  pipeline %u %s\n", U32(0), [objc_getAssociatedObject(state, "hvname") UTF8String]);
@@ -2062,7 +2111,9 @@ typedef struct {
     case 211: [e setThreadgroupMemoryLength:(NSUInteger)U64(0) atIndex:U32(8)]; break;
     case 200: case 202: {
         MTLSize a, b;
+        if (r.size < sizeof a + sizeof b) break;
         memcpy(&a, r.p, sizeof a), memcpy(&b, r.p + sizeof a, sizeof b);
+        [self fitComputeGroup:b encoder:e];
         if (tracing) fprintf(stderr, "trace:  dispatch %u %lux%lux%lu by %lux%lux%lu\n", tag, (unsigned long)a.width, (unsigned long)a.height,
                              (unsigned long)a.depth, (unsigned long)b.width, (unsigned long)b.height, (unsigned long)b.depth);
         if (tag == 200) [e dispatchThreadgroups:a threadsPerThreadgroup:b];
@@ -2410,6 +2461,8 @@ typedef struct {
         }
         [back endEncoding];
     }
+    bound_compute = nil;
+    active_compute = nil;
     double t1 = now_seconds();
     [self commit:cb channel:ch stamp:stamp complete:YES readback:readback];
     double t2 = now_seconds();
