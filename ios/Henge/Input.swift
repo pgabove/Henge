@@ -70,6 +70,29 @@ struct KeyboardCatcher: UIViewRepresentable {
         /// Fingers belong to the session (they drive the Mac's trackpad), not to iPadOS's undo/copy/paste bar.
         override var editingInteractionConfiguration: UIEditingInteractionConfiguration { .none }
 
+        /// Shortcuts that iPadOS keeps from a SwiftUI app, which a plain UIKit app gets: Find and Format, ⌘, and the ones
+        /// for tabs (the Casement project found them by pressing every one on iPadOS 27). And the three for a window, which
+        /// are the front Mac app's in a Mac, not iDream's. ⌘Tab, ⌘Space and the Globe key's never reach any app.
+        private static let macShortcuts: [(input: String, modifiers: UIKeyModifierFlags)] = [
+            ("b", .command), ("i", .command), ("u", .command), ("e", .command), (",", .command), ("-", .command),
+            ("=", [.command, .shift]), ("f", .command), ("f", [.command, .alternate]), ("g", .command),
+            ("g", [.command, .shift]), ("[", [.command, .shift]), ("]", [.command, .shift]), ("\\", [.command, .shift]),
+            ("q", .command), ("w", .command), ("m", .command),
+        ]
+
+        /// Full macOS Focus claims them. Claiming alone is what brings the keys to pressesBegan like any other; the
+        /// command itself does nothing, and UIKit would run it only for a press that is passed on there.
+        override var keyCommands: [UIKeyCommand]? {
+            guard MacFocus.isOn() else { return super.keyCommands }
+            return Self.macShortcuts.map { shortcut in
+                let command = UIKeyCommand(input: shortcut.input, modifierFlags: shortcut.modifiers, action: #selector(macShortcut))
+                command.wantsPriorityOverSystemBehavior = true
+                return command
+            }
+        }
+
+        @objc private func macShortcut() {}
+
         override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
             let rest = HardwareKeys.send(presses, down: true)
             if !rest.isEmpty { super.pressesBegan(rest, with: event) }

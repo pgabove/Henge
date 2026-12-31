@@ -124,6 +124,7 @@ enum Device {
 /// which is what the Mac's USB keyboard sends, so every key and modifier goes straight across.
 enum HardwareKeys {
     private static var held: Set<UInt8> = []
+    private static var optionTab = OptionTab() // Full macOS Focus: ⌥Tab and ⌥Space for ⌘Tab and ⌘Space
     private static var lastKey: CFTimeInterval = 0
 
     /// With the on-screen keyboard's view holding the keyboard, iOS may also offer a hardware key as
@@ -151,7 +152,9 @@ enum HardwareKeys {
                 continue
             }
             let usage = UInt8(raw)
-            henge_vm_key_hid(usage, down ? 1 : 0)
+            for event in optionTab.events(usage, down: down, enabled: down && MacFocus.sendsOptionTab()) {
+                henge_vm_key_hid(event.usage, event.down ? 1 : 0)
+            }
             if usage < 0xe0 { lastKey = CACurrentMediaTime() }
             if down {
                 held.insert(usage)
@@ -166,8 +169,11 @@ enum HardwareKeys {
     /// iPadOS can keep a key's release when it takes over, as it does for ⌘-Tab: the Mac must not
     /// go on thinking the key is down.
     static func releaseAll() {
-        for usage in held { henge_vm_key_hid(usage, 0) }
+        for usage in held {
+            for event in optionTab.events(usage, down: false, enabled: false) { henge_vm_key_hid(event.usage, 0) }
+        }
         held.removeAll()
+        optionTab = OptionTab()
     }
 }
 

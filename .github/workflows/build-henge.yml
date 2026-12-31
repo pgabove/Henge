@@ -70,6 +70,11 @@ jobs:
         timeout-minutes: 8
         run: make -k test-apfs-add test-setup
 
+      - name: Check Full macOS Focus
+        working-directory: Henge
+        continue-on-error: true
+        run: make test-mac-focus
+
       - name: Check the engine
         working-directory: Henge
         continue-on-error: true

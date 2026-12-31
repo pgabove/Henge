@@ -43,6 +43,7 @@ struct RootView: View {
     @ObservedObject private var machines = Machines.shared
     @ObservedObject private var jit = JITCoordinator.shared
     @ObservedObject private var moreRam = MoreRamCoordinator.shared
+    @ObservedObject private var autoStart = AutoStart.shared
     @Environment(\.scenePhase) private var scenePhase
     @State private var running: VirtualMac?
     @State private var tab = Tab.macs
@@ -63,6 +64,9 @@ struct RootView: View {
                     .tag(Tab.settings)
             }
             .tint(Desk.accentLight)
+            if let mac = autoStart.mac, running == nil {
+                AutoStartView(mac: mac) { autoStart.stop() }
+            }
             if let running {
                 SessionView(mac: running) { self.running = nil }
                     .environment(\.colorScheme, .dark) // still dark while it fades out over a light page
@@ -80,6 +84,7 @@ struct RootView: View {
             ExternalInstallStorage.shared.cleanupEmptyStagingIfUnused()
             Task { await moreRam.autoUnlockOnLaunchIfNeeded() }
             jit.enableAtLaunchIfAsked()
+            autoStart.begin(sessionOpen: running != nil) { running = $0 } // Full macOS Focus
             // StikDebug can launch Henge before it attaches. A task also runs
             // on the first appearance, when there may be no phase change.
             for _ in 0..<100 {

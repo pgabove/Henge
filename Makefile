@@ -141,6 +141,14 @@ $(B)/test_macos_catalog: ios/Henge/MacOSCatalog.swift tests/test_macos_catalog.s
 $(B)/test_mac_update: ios/Henge/MacUpdate.swift tests/test_mac_update.swift | $(B)
 	xcrun --sdk macosx swiftc -swift-version 5 -warnings-as-errors -parse-as-library $^ -o $@
 
+# Full macOS Focus: when a Mac may start by itself, and the keys iPadOS keeps.
+$(B)/test_mac_focus: ios/Henge/MacFocus.swift tests/test_mac_focus.swift | $(B)
+	xcrun --sdk macosx swiftc -swift-version 5 -warnings-as-errors -parse-as-library $^ -o $@
+
+test-mac-focus: $(B)/test_mac_focus
+	$(B)/test_mac_focus
+.PHONY: test-mac-focus
+
 test-macos-catalog: $(B)/test_macos_catalog
 	$(B)/test_macos_catalog
 test-mac-update: $(B)/test_mac_update
