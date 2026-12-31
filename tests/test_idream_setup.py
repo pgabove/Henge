@@ -93,6 +93,9 @@ def stand_in(name, args):
         if args[0] == "-currentHost":
             args = ["byhost:" + a if i == 1 else a for i, a in enumerate(args[1:])]
         verb, domain, key = args[0], args[1], args[2] if len(args) > 2 else None
+        if verb != "read" and domain == "byhost:com.apple.locationd" and os.environ.get("FAKE_SESSION") != "205":
+            sys.stderr.write("Could not write domain com.apple.locationd; exiting\n")  # as without Full Disk Access
+            return 1
         have = store.setdefault(domain, {})
         if verb == "read" and key is None:
             if not have:
@@ -144,6 +147,7 @@ def stand_in(name, args):
         jobs = load("jobs", {})  # domain/label -> program
         verb = args[0]
         if verb == "asuser":
+            os.environ["FAKE_SESSION"] = args[1]
             os.execvp(args[2], args[2:])
         if verb == "bootstrap":
             with open(args[2], "rb") as f:

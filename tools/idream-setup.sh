@@ -437,8 +437,22 @@ look_at_touch() { # the last word in native-touch.sh's log, which it starts anew
 # hands it to every app as the Mac's place. set_location and what it uses are all there is to that recipe.
 LOCATION_KEYS="LocationServicesEnabled AllowSimulatedLocations SimulatedLocationLatitude SimulatedLocationLongitude SimulatedLocationAccuracy SimulatedLocationType"
 
-location_settings() { sudo -H -u _locationd defaults -currentHost "$@"; } # they are locationd's own, not root's
-location_key() { location_settings read com.apple.locationd "$1"; }
+# They are locationd's own, not root's, and the folder they are in is one that macOS guards. Only its preferences
+# service writes there, and it takes them from the session of locationd's user. In the system's session it wants the
+# one who writes to have the file open, which macOS refuses to all without Full Disk Access.
+change_location() { launchctl asuser "$(id -u _locationd)" sudo -H -u _locationd defaults -currentHost "$@"; }
+location_settings() { sudo -H -u _locationd defaults -currentHost read com.apple.locationd "$@"; } # as locationd sees them
+location_key() { location_settings "$1"; }
+
+# The system's preferences service, which locationd asks, notices what that session's has written, or else starts anew.
+location_seen() {
+    for turn in 1 2 3 4 5 6 7 8; do
+        [ "$(location_settings 2>/dev/null)" != "$(change_location read com.apple.locationd 2>/dev/null)" ] || return 0
+        [ $turn != 4 ] || killall -u root cfprefsd 2>/dev/null
+        sleep 1
+    done
+    return 1
+}
 
 restart_locationd() { # it starts again by itself, at the latest when an app asks where the Mac is
     old="$(pgrep -x locationd)"
@@ -454,13 +468,13 @@ restart_locationd() { # it starts again by itself, at the latest when an app ask
 set_location() { # latitude, longitude, metres of accuracy
     # shellcheck disable=SC2086
     keep_before location location_key $LOCATION_KEYS
-    location_settings write com.apple.locationd LocationServicesEnabled -bool true &&
-        location_settings write com.apple.locationd AllowSimulatedLocations -bool true &&
-        location_settings write com.apple.locationd SimulatedLocationLatitude -float "$1" &&
-        location_settings write com.apple.locationd SimulatedLocationLongitude -float "$2" &&
-        location_settings write com.apple.locationd SimulatedLocationAccuracy -float "$3" &&
-        location_settings write com.apple.locationd SimulatedLocationType -int 1 &&
-        [ "$(location_key AllowSimulatedLocations)" = 1 ] || return 1
+    change_location write com.apple.locationd LocationServicesEnabled -bool true &&
+        change_location write com.apple.locationd AllowSimulatedLocations -bool true &&
+        change_location write com.apple.locationd SimulatedLocationLatitude -float "$1" &&
+        change_location write com.apple.locationd SimulatedLocationLongitude -float "$2" &&
+        change_location write com.apple.locationd SimulatedLocationAccuracy -float "$3" &&
+        change_location write com.apple.locationd SimulatedLocationType -int 1 &&
+        location_seen || return 1
     restart_locationd || return 2
 }
 
@@ -478,14 +492,15 @@ location_back() {
     [ -f "$STATE/location.before" ] || return 0
     while read -r key old; do
         case "$old $key" in
-        "- "*) location_settings delete com.apple.locationd "$key" ;;
-        "0 LocationServicesEnabled" | "0 AllowSimulatedLocations") location_settings write com.apple.locationd "$key" -bool false ;;
-        *" LocationServicesEnabled" | *" AllowSimulatedLocations") location_settings write com.apple.locationd "$key" -bool true ;;
-        *" SimulatedLocationType") location_settings write com.apple.locationd "$key" -int "$old" ;;
-        *) location_settings write com.apple.locationd "$key" -float "$old" ;;
+        "- "*) change_location delete com.apple.locationd "$key" ;;
+        "0 LocationServicesEnabled" | "0 AllowSimulatedLocations") change_location write com.apple.locationd "$key" -bool false ;;
+        *" LocationServicesEnabled" | *" AllowSimulatedLocations") change_location write com.apple.locationd "$key" -bool true ;;
+        *" SimulatedLocationType") change_location write com.apple.locationd "$key" -int "$old" ;;
+        *) change_location write com.apple.locationd "$key" -float "$old" ;;
         esac
     done <"$STATE/location.before" >/dev/null 2>&1
     rm -f "$STATE/location.before" "$STATE/location"
+    location_seen
     restart_locationd
 }
 
@@ -501,7 +516,7 @@ step_location() {
         return
     fi
     if [ -n "$AT" ]; then
-        all="$(location_settings read com.apple.locationd 2>/dev/null)"
+        all="$(location_settings 2>/dev/null)"
         case "$all" in
         *"LocationServicesEnabled = 0;"*) note location ok "off in System Settings"; return ;;
         *"AllowSimulatedLocations = 1;"*)
