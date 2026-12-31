@@ -21,6 +21,7 @@ typedef struct HvVmConfig {
     int no_net, no_sound;
     int installer;            /* boot the ROM in DFU mode with the USB device port (installing macOS) */
     int recovery;             /* boot into 1TR macOS Recovery (virtual power button) instead of the OS */
+    int resuming;             /* a saved Mac's memory goes in next (hv_snapshot_restore): nothing boots here */
     /* What the guest says it is (NULL: the vmapple defaults). serial, model and
        soc_name go through the config region; product_name, model_id and mlb are
        fixed up in the device tree while iBoot runs, which hardcodes them (dt_fixup.c).

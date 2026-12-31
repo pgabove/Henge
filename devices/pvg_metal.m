@@ -99,6 +99,10 @@ enum { OBJ_BUFFER = 1, OBJ_TEXTURE = 2, OBJ_FUNCTION = 6, OBJ_SERIALIZED = 7, OB
 @interface HvObject : NSObject {
 @public
     id object;
+    /* A compute pipeline: what it was made from, and the same made for bigger threadgroups (fitComputeGroup). */
+    MTLComputePipelineDescriptor *compute_descriptor;
+    NSMutableDictionary<NSNumber *, id<MTLComputePipelineState>> *compute_variants;
+    uint32_t compute_failures;
     uint32_t entry[3];
     /* A buffer's guest pages, mapped contiguously. */
     uint8_t *mapped;
@@ -188,6 +192,8 @@ enum { OBJ_BUFFER = 1, OBJ_TEXTURE = 2, OBJ_FUNCTION = 6, OBJ_SERIALIZED = 7, OB
     NSMutableData *command_cache; /* serial worker only */
     double encode_time, gpu_wait_time;
     BOOL pipeline_set; /* in the open encoder */
+    HvObject *bound_compute; /* the guest's compute pipeline there, and the state set for it */
+    id<MTLComputePipelineState> active_compute;
     BOOL tess_factors; /* so is a tessellation factor buffer */
     uint32_t pre_raster_samples, pre_imageblock, pre_threadgroup, pre_tile_w, pre_tile_h; /* for the next pass */
     BOOL tracing; /* HV_PVG_TRACE_FILE exists: say what each exec draws */
@@ -549,7 +555,7 @@ static MTLTextureDescriptor *descriptor_v2(const uint8_t *d) {
     return [library newFunctionWithName:library.functionNames.firstObject];
 }
 
-- (id)makeSerialized:(uint64_t)at length:(uint32_t)size task:(uint32_t)task {
+- (id)makeSerialized:(uint64_t)at length:(uint32_t)size task:(uint32_t)task object:(HvObject *)o {
     NSMutableData *all = [NSMutableData dataWithLength:size];
     if (hv_pvg_lite_task_read(lite, task, at, all.mutableBytes, size)) return nil;
     const uint32_t *w = all.bytes;
@@ -601,7 +607,10 @@ static MTLTextureDescriptor *descriptor_v2(const uint8_t *d) {
         NSError *err = nil;
         id state = [device newComputePipelineStateWithDescriptor:descriptor options:MTLPipelineOptionNone reflection:nil error:&err];
         if (!state) [self complain:[NSString stringWithFormat:@"compute pipeline: %@", err.localizedDescription]];
-        else objc_setAssociatedObject(state, "hvname", [NSString stringWithFormat:@"compute %@", [[descriptor computeFunction] name]], OBJC_ASSOCIATION_RETAIN);
+        else {
+            o->compute_descriptor = descriptor;
+            objc_setAssociatedObject(state, "hvname", [NSString stringWithFormat:@"compute %@", [[descriptor computeFunction] name]], OBJC_ASSOCIATION_RETAIN);
+        }
         return state;
     }
     if (tag == 3) { /* sampler: {tag, size, ref, bits, lod min, lod max, ...} */
@@ -994,6 +1003,48 @@ static void sync_iosurface(HvObject *s) {
    {mapping id, tag, size, ref, description}. Its descriptor: page list at +0
    (physical >> 12, bit 0 present, one per 16 KB), first-page offset +0x60,
    allocation +0x18, bytes per row +0x30. */
+/* A surface's page entries, one per 16 KB page (malloc'd; 0 where none), or NULL. The descriptor's list names
+   (physical >> 12, bit 0 present) a page of 32-bit entries. One list page holds 4096 of them (64 MB of surface);
+   a bigger surface (4608x4608 RGBA is 5184 pages, 4896x4896 5853) has a two-level list: the descriptor names a
+   directory whose entries (bits 0 and 1 set) name list pages of 4096 entries each, the rest of it zero. Read as one
+   flat list, everything past the directory's first 16 KB is whatever memory follows it, and those words, taken
+   for page numbers, put random guest pages (kernel code among them) under a surface the GPU draws over, or name
+   no page at all ("cannot map guest pages"). */
+static uint32_t *surface_pages(HvPvgLite *lite, uint32_t list, uint64_t n) {
+    if (!(list & 1) || !n) return NULL;
+    uint32_t *out = calloc(n, 4);
+    if (!out) return NULL;
+    uint64_t at = (uint64_t)(list & ~1u) << 12;
+    if (n <= 4096) {
+        const uint32_t *p = hv_pvg_lite_phys(lite, at, n * 4);
+        if (!p) {
+            free(out);
+            return NULL;
+        }
+        memcpy(out, p, n * 4);
+        return out;
+    }
+    uint64_t lists = (n + 4095) / 4096;
+    const uint32_t *dir = hv_pvg_lite_phys(lite, at, lists * 4);
+    if (!dir) {
+        free(out);
+        return NULL;
+    }
+    uint64_t missing = 0;
+    for (uint64_t k = 0; k < lists; k++) {
+        uint32_t d = dir[k];
+        uint64_t count = n - k * 4096 < 4096 ? n - k * 4096 : 4096;
+        const uint32_t *p = (d & 3) == 3 ? hv_pvg_lite_phys(lite, (uint64_t)(d & ~3u) << 12, count * 4) : NULL;
+        if (p) memcpy(out + k * 4096, p, count * 4);
+        else missing++; /* none (or not a list page): those pages stay absent */
+    }
+    static int told;
+    if (told++ < 8)
+        fprintf(stderr, "hengevm: pvg-metal: a surface of %llu pages: %llu page lists through a directory, %llu missing\n",
+                (unsigned long long)n, (unsigned long long)lists, (unsigned long long)missing);
+    return out;
+}
+
 /* A guest surface (IOSurface) from its description: its pages in one host buffer (or a real IOSurface for planes). */
 - (HvObject *)newSurface:(uint64_t)mapping {
     NSNumber *key = @(mapping);
@@ -1037,8 +1088,9 @@ static void sync_iosurface(HvObject *s) {
     surface->surface_w = (uint32_t)sw, surface->surface_h = (uint32_t)sh;
     uint64_t n = surface->length >> 14;
     vm_address_t mapped_base = 0;
-    const uint32_t *pages = (list & 1) ? hv_pvg_lite_phys(lite, (uint64_t)(list & ~1u) << 12, n * 4) : NULL;
+    uint32_t *pages = surface_pages(lite, list, n);
     if (!pages || vm_allocate(mach_task_self(), &mapped_base, surface->length, VM_FLAGS_ANYWHERE) != KERN_SUCCESS) {
+        free(pages);
         [self complain:[NSString stringWithFormat:@"surface %llu has no pages", mapping]];
         return nil;
     }
@@ -1054,6 +1106,7 @@ static void sync_iosurface(HvObject *s) {
     }
     if (kr == KERN_SUCCESS) kr = hv_pvg_flush_run(&run, hv_pvg_remap);
     if (kr != KERN_SUCCESS) {
+        free(pages);
         [self complain:[NSString stringWithFormat:@"surface %llu: cannot map guest pages (%d)", mapping, kr]];
         return nil; /* surface still owns the entire reservation, including any pages already remapped */
     }
@@ -1099,6 +1152,7 @@ static void sync_iosurface(HvObject *s) {
             sync_iosurface(surface);
         }
     }
+    free(pages);
     if (hv_pvg_trace_on())
         fprintf(stderr, "hengevm: pvg-metal: surface %llu: %llux%llu, row %llu, %llu KB, fourcc %c%c%c%c planes %u\n", mapping, (unsigned long long)sw, (unsigned long long)sh, row, alloc >> 10, desc[7], desc[6], desc[5], desc[4], planes);
     return surface;
@@ -1254,7 +1308,7 @@ static void sync_iosurface(HvObject *s) {
     case OBJ_TEXTURE: case 3: /* 3: macOS 13's driver, the same {length, page, layout, mips, record} entry */
         [self makeTexture:o at:at size:size task:task]; break;
     case OBJ_FUNCTION: o->object = [self makeFunction:at task:task]; break;
-    case OBJ_SERIALIZED: o->object = [self makeSerialized:at length:size task:task]; break;
+    case OBJ_SERIALIZED: o->object = [self makeSerialized:at length:size task:task object:o]; break;
     case OBJ_LINEAR_TEXTURE: case 9: [self makeLinearTexture:o at:at size:size task:task]; break;
     case 13: [self makeHeap:o at:at task:task]; break;
     case 14: [self makeHeapBuffer:o at:at task:task]; break;
@@ -1925,6 +1979,44 @@ typedef struct {
     }
 }
 
+/* The guest can dispatch groups of 32x32 threads with a pipeline this GPU's compiler made for fewer: it picks the
+   registers a thread gets, and with them the limit, by itself. Past that limit Metal promises nothing, and an M1
+   leaves the target untouched (macOS 27's window shadows came out blocky). So ask the compiler for the group the
+   guest uses, once for each size. Where it cannot do it, the dispatch goes out as it always did. */
+- (void)fitComputeGroup:(MTLSize)group encoder:(id<MTLComputeCommandEncoder>)encoder {
+    HvObject *o = bound_compute;
+    id<MTLComputePipelineState> state = o ? o->object : nil;
+    NSUInteger xy, threads;
+    if (!state || __builtin_mul_overflow(group.width, group.height, &xy) || __builtin_mul_overflow(xy, group.depth, &threads)) return;
+    if (threads > state.maxTotalThreadsPerThreadgroup) {
+        NSNumber *key = @(threads);
+        id<MTLComputePipelineState> wide = o->compute_variants[key];
+        MTLSize limit = device.maxThreadsPerThreadgroup;
+        if (!wide && o->compute_descriptor && o->compute_failures < 3 &&
+            group.width <= limit.width && group.height <= limit.height && group.depth <= limit.depth) {
+            MTLComputePipelineDescriptor *desc = [o->compute_descriptor copy];
+            desc.maxTotalThreadsPerThreadgroup = threads;
+            NSError *error = nil;
+            wide = [device newComputePipelineStateWithDescriptor:desc options:MTLPipelineOptionNone reflection:nil error:&error];
+            if (wide.maxTotalThreadsPerThreadgroup < threads) wide = nil;
+            static int told;
+            if (told++ < 20)
+                fprintf(stderr, "hengevm: pvg-metal: compute %s: %lu threads a group, made for %lu: %s\n", desc.computeFunction.name.UTF8String ?: "?",
+                        (unsigned long)threads, (unsigned long)state.maxTotalThreadsPerThreadgroup,
+                        wide ? "made again for them" : error ? error.localizedDescription.UTF8String : "not possible here");
+            if (wide) {
+                if (!o->compute_variants) o->compute_variants = [NSMutableDictionary dictionary];
+                o->compute_variants[key] = wide;
+            } else o->compute_failures++; /* a few tries, for it may pass: never a compile in every frame */
+        }
+        if (wide) state = wide;
+    }
+    if (state != active_compute) {
+        [encoder setComputePipelineState:state];
+        active_compute = state;
+    }
+}
+
 /* Compute calls. Tags start at 200. */
 - (void)compute:(id<MTLComputeCommandEncoder>)e tag:(uint32_t)tag rec:(Rec)r task:(uint32_t)task {
     if (!pipeline_set && (tag == 200 || tag == 202)) return;
@@ -1952,7 +2044,9 @@ typedef struct {
         break;
     }
     case 208: {
-        id state = [self get:U32(0) task:task];
+        bound_compute = [self object:U32(0) task:task];
+        id state = bound_compute ? bound_compute->object : nil;
+        active_compute = state;
         if (state) [e setComputePipelineState:state];
         pipeline_set = state != nil;
         if (tracing) fprintf(stderr, "trace:  pipeline %u %s\n", U32(0), [objc_getAssociatedObject(state, "hvname") UTF8String]);
@@ -2017,7 +2111,9 @@ typedef struct {
     case 211: [e setThreadgroupMemoryLength:(NSUInteger)U64(0) atIndex:U32(8)]; break;
     case 200: case 202: {
         MTLSize a, b;
+        if (r.size < sizeof a + sizeof b) break;
         memcpy(&a, r.p, sizeof a), memcpy(&b, r.p + sizeof a, sizeof b);
+        [self fitComputeGroup:b encoder:e];
         if (tracing) fprintf(stderr, "trace:  dispatch %u %lux%lux%lu by %lux%lux%lu\n", tag, (unsigned long)a.width, (unsigned long)a.height,
                              (unsigned long)a.depth, (unsigned long)b.width, (unsigned long)b.height, (unsigned long)b.depth);
         if (tag == 200) [e dispatchThreadgroups:a threadsPerThreadgroup:b];
@@ -2365,6 +2461,8 @@ typedef struct {
         }
         [back endEncoding];
     }
+    bound_compute = nil;
+    active_compute = nil;
     double t1 = now_seconds();
     [self commit:cb channel:ch stamp:stamp complete:YES readback:readback];
     double t2 = now_seconds();
@@ -2696,9 +2794,15 @@ static NSString *const screen_shaders = @"#include <metal_stdlib>\n"
         const uint8_t *page = hv_pvg_lite_display_page(lite);
         uint32_t where = page ? __atomic_load_n((const uint32_t *)(page + 0xe00), __ATOMIC_ACQUIRE) : 0xffffffff;
         if (ctex && where != 0xffffffff && (shown || page[0xe04])) {
+            /* The pointer is placed and sized in the display mode's pixels, like a hardware cursor plane; with a scaled
+               resolution chosen in macOS the surface is another size, and both go by the ratio (else the pointer
+               drifts away from where macOS has it, more the further from the top left corner). */
+            uint32_t mw = 0, mh = 0;
+            hv_pvg_lite_mode(&mw, &mh);
+            const float kx = mw ? (float)W / (float)mw : 1, ky = mh ? (float)H / (float)mh : 1;
             const float scale = cursor_scale();
-            float x = (float)(where & 0xffff) - hx * scale, y = (float)(where >> 16) - hy * scale;
-            float cw = cw0 * scale, ch = ch0 * scale;
+            float x = ((float)(where & 0xffff) - hx * scale) * kx, y = ((float)(where >> 16) - hy * scale) * ky;
+            float cw = cw0 * scale * kx, ch = ch0 * scale * ky;
             float r[4] = {x / W * 2 - 1, 1 - (y + ch) / H * 2, cw / W * 2, ch / H * 2};
             [e setRenderPipelineState:cursor_pipe];
             [e setVertexBytes:r length:sizeof r atIndex:0];

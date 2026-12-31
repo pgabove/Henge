@@ -155,6 +155,9 @@ $(B)/test_serial: tests/test_serial.c devices/serial.c devices/serial.h | $(B)
 	$(CC) $(CFLAGS) tests/test_serial.c devices/serial.c -o $@
 $(B)/test_platform: tests/test_platform.c devices/platform.c devices/platform.h devices/serial.c devices/serial.h | $(B)
 	$(CC) $(CFLAGS) tests/test_platform.c devices/platform.c devices/serial.c -o $@
+TESTS += $(B)/test_cfg_recovery
+$(B)/test_cfg_recovery: tests/test_cfg_recovery.c devices/cfg.c devices/cfg.h devices/serial.c devices/serial.h core/machine.h | $(B)
+	$(CC) $(CFLAGS) tests/test_cfg_recovery.c devices/cfg.c devices/serial.c -o $@
 $(B)/test_%: tests/test_%.c tests/%_programs.S tests/harness.S tests/harness.h $(ENGINE)
 	$(CC) $(CFLAGS) -Itests tests/test_$*.c tests/$*_programs.S tests/harness.S $(ENGINE) -o $@
 
