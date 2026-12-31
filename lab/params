@@ -1,4 +1,2 @@
-ROUNDS=6
-PAR=4
-UNIT=10
-OWN=16
+MODE=real
+REAL=cirruslabs/macos-goldengate-vanilla
