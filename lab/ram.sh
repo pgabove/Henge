@@ -24,8 +24,10 @@ for b in m['BuildIdentities']:
     i = b['Info']
     if 'vma2' not in i.get('DeviceClass', ''): continue
     print(i.get('DeviceClass'), i.get('RestoreBehavior'), i.get('Variant'), sorted(b['Manifest'])[:200])
-    p = b['Manifest']['RestoreRamDisk']['Info']['Path']
-    if i.get('RestoreBehavior') != 'Erase' or p in done: continue
+    r = b['Manifest'].get('RestoreRamDisk')
+    if not r: continue
+    p = r['Info']['Path']
+    if p in done: continue
     done.add(p); d = z.read(p); print(p, len(d), d[:16].hex()); k = d.find(b'\x04\x84'); n = int.from_bytes(d[k+2:k+6], 'big'); open(W + '/%d.dmg' % len(done), 'wb').write(d[k+6:k+6+n]); print('payload', n, d[k+6:k+22].hex())
 P
 for d in $W/*.dmg; do hdiutil attach -readonly -nobrowse -mountpoint $W/m $d | tail -2; ls $W/m $W/m/usr/local/bin $W/m/usr/sbin | head -80 | tr '\n' ' '; echo
