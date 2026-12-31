@@ -5,9 +5,13 @@ import CoreGraphics
 struct SillControlsTests {
     static func main() {
         var checks = 0
-        func expect(_ condition: @autoclosure () -> Bool, _ message: String) {
-            precondition(condition(), message)
+        var failures = 0
+        // Every failure is listed, not only the first, because the run that shows them is on GitHub.
+        func expect(_ condition: @autoclosure () -> Bool, _ message: String, line: Int = #line) {
             checks += 1
+            guard !condition() else { return }
+            failures += 1
+            print("FAIL line \(line): \(message)")
         }
 
         // 1. Sill keyboard layout completeness & Linux keycode bounds (xhci linux_to_hid size = 256).
@@ -121,7 +125,12 @@ struct SillControlsTests {
             viewSize: viewSize, tapsClick: true, now: 3.0
         )
         let holdActs = engine.fireHoldTimer()
-        expect(engine.holdingDrag && holdActs == [.mouseButton(button: 0, down: true), .hapticMedium], "Hold timer starts drag with haptic")
+        // The finger is put on the virtual trackpad first, then the button goes down.
+        var holdLandsFinger = false
+        if case .hidTouch(id: _, phase: 0, x: _, y: _, tsMs: _)? = holdActs.first { holdLandsFinger = true }
+        expect(engine.holdingDrag && holdLandsFinger
+               && Array(holdActs.dropFirst()) == [.mouseButton(button: 0, down: true), .hapticMedium],
+               "Hold timer starts drag with haptic")
         let addSecond = engine.touchesBegan(
             [SillTouchSample(token: 11, location: CGPoint(x: 430, y: 300), previousLocation: CGPoint(x: 430, y: 300), timestamp: 3.5)],
             viewSize: viewSize, tapsClick: true, now: 3.5
@@ -382,6 +391,10 @@ struct SillControlsTests {
         let shownByToggle = SessionHUDPolicy.toggleControls(controlsHidden: &hidden, keyboard: &kb, showRevealHint: &revealHint)
         expect(!shownByToggle && !hidden, "Second 4-finger toggle reveals hidden HUD")
 
+        guard failures == 0 else {
+            print("Sill controls: \(failures) of \(checks) checks FAILED")
+            exit(1)
+        }
         print("Sill controls: \(checks) checks passed")
     }
 }
