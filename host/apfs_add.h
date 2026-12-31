@@ -31,7 +31,9 @@ typedef struct {
 
 /* 0 = every file is there now (one that already was, byte for byte and with the same owner and mode, is left
    as it is). Otherwise nothing on the disk has changed and why (may be NULL) says in one line what is in the
-   way. Missing folders are made, root:wheel 0755. Finishes an interrupted earlier call's undo first. */
+   way. Missing folders are made, root:wheel 0755. Finishes an interrupted earlier call's undo first.
+   Should the host's disk fail so badly that a half done write cannot be taken back at once, the undo file
+   stays: check hv_apfs_undo_pending after a failure, and call hv_apfs_recover before the Mac starts. */
 int hv_apfs_add(const char *disk, const HvApfsFile *files, int count, char *why, size_t why_len);
 
 /* Takes back what an interrupted hv_apfs_add left half written. Call it before the Mac starts whenever
