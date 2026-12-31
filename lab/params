@@ -1,3 +1,4 @@
 ONLY=own
-OWN=30
+OWN=500
 UNIT=3
+PAR=5

@@ -5,3 +5,8 @@ b4 500m 512 sens 4 300m
 b5 200m 512 empty 5 100m
 b6 3000m 512 many 6 2700m
 b7 700m 4096 plain 7 500m
+b8 900m 512 plain 11 700m
+b9 1500m 512 template 12 1300m
+b10 500m 4096 nodirs 13 300m
+b11 400m 512 plain 22 200m
+b12 6000m 512 many 16 5700m

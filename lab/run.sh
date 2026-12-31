@@ -62,7 +62,9 @@ grep "^OK" all.txt | sed 's/^OK [^ ]* //; s/([0-9]* records, [0-9]* blocks writt
 grep "^BAD" all.txt | awk '{print $2}' | head -${SEND:-0} | while read -r n; do echo "BEGIN64 $n"; gzip -9 -c "/tmp/img/$n.img" | base64 -b 4000 | head -c 3000000; echo; echo "END64 $n"; done
 fi
 echo "=== disks from our own test's maker, to see what Apple says of them"
-mkdir -p /tmp/own; for s in 1 2; do ./b/test --make /tmp/own/own-$s.img $s; done; SHOW=1 bash ./one.sh /tmp/own/own-1.img own-1 mount; SHOW=1 bash ./one.sh /tmp/own/own-2.img own-2 mount
-for s in $(seq 1 ${OWN:-10}); do ./b/test --make /tmp/own/own-$s.img $s >/dev/null; done
-ls /tmp/own/*.img | xargs -P 3 -I{} bash -c 'al 240 bash ./one.sh "$1" "$(basename "$1" .img)" mount' _ {} | sort | uniq -c | sort -rn | head -60
+mkdir -p /tmp/own; date; for s in $(seq ${OWN0:-1} $((${OWN0:-1} + ${OWN:-10} - 1))); do ./b/test --make /tmp/own/own-$s.img $s >/dev/null
+  [ "$(head -c 520 /tmp/own/own-$s.img | tail -c 8)" = "EFI PART" ] || [ "$(dd if=/tmp/own/own-$s.img bs=4096 skip=1 count=1 2>/dev/null | head -c 8)" = "EFI PART" ] || rm /tmp/own/own-$s.img; done # no partition table: only for our own test
+ls /tmp/own/*.img | xargs -P ${PAR:-4} -I{} bash -c 'n=$(basename "$1" .img); [ $((${n#own-} % 6)) = 0 ] && m=mount; al 240 bash ./one.sh "$1" "$n" $m || echo "BAD $n took too long"; rm -f "$1"' _ {} > own.txt; date
+grep -v "^OK" own.txt | head -40; cut -d' ' -f1 own.txt | grep "^OK\|^BAD\|^REF\|^SKIP" | sort | uniq -c
+grep "^OK" own.txt | sed 's/^OK [^ ]* //; s/([0-9]* records, [0-9]* blocks written/(/' | sort | uniq -c | sort -rn | head -40
 exit 0
