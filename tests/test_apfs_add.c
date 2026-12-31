@@ -278,7 +278,7 @@ static void make(D *d, const char *path, uint64_t seed) {
         d->files++;
         uint8_t x[3804];
         if ((int)rnd(100) < big) {
-            uint32_t n = 1 + rnd(rnd(3) ? 300 : 3787);
+            uint32_t n = 1 + rnd(rnd(3) ? 300 : HV_APFS_FILE_MAX);
             p32(x, 0x636d7066), p32(x + 4, 3), p64(x + 8, n), x[16] = 0xff;
             for (uint32_t j = 0; j < n; j++) x[17 + j] = (uint8_t)rnd(256);
             p32(r->v + 68, 0x20), p64(r->v + 48, 0x48000), p64(r->v + 84, n);
