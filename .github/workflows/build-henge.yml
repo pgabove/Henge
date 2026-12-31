@@ -63,6 +63,11 @@ jobs:
         continue-on-error: true
         run: make -k test-macos-catalog test-mac-update test-install-safety
 
+      - name: Check Full macOS Focus
+        working-directory: Henge
+        continue-on-error: true
+        run: make test-mac-focus
+
       - name: Check the engine
         working-directory: Henge
         continue-on-error: true

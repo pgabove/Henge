@@ -50,6 +50,7 @@ struct SessionView: View {
     @State private var pointerRefused = false
     @AppStorage(VolumeClicks.inputModeKey) private var inputMode = VolumeClicks.InputMode.touchscreen
     @AppStorage(EngineTuning.macTouchscreenForceKey) private var nativeTouch = false
+    @AppStorage(MacFocus.key) private var macFocus = false
     @AppStorage(VolumeClicks.modeKey) private var volumeMode = VolumeClicks.Mode.delayHold
     /// Once per install: macOS's moving wallpapers and aerial screen saver are video, decoded by the emulated
     /// CPUs (a phone ran about 30% faster with a still one).
@@ -74,11 +75,11 @@ struct SessionView: View {
         touchMode == .touchscreen ? .trackpad : touchMode
     }
 
-    /// The Mac has its menu bar and Dock at the edges: in Touchscreen Style and with Native Touch a finger there is
-    /// the Mac's first, and iPadOS's with a second swipe. Otherwise iPadOS holds such a touch back for a moment.
+    /// The Mac has its menu bar and Dock at the edges: in Touchscreen Style, with Native Touch and in Full macOS Focus a
+    /// finger there is the Mac's first, and iPadOS's with a second swipe. Otherwise iPadOS holds such a touch back for a moment.
     private var macEdges: Edge.Set {
         let native = nativeTouch && UserDefaults.standard.bool(forKey: EngineTuning.macTouchscreenKey)
-        return native || touchMode == .touchscreen ? .all : []
+        return native || macFocus || touchMode == .touchscreen ? .all : []
     }
 
     /// The width of the Mac's screen in its own points (a Retina screen has two pixels to one).
@@ -223,6 +224,10 @@ struct SessionView: View {
                             .transition(.opacity)
                             .allowsHitTesting(false)
                     }
+                    if macFocus && !pointerRefused {
+                        GuidedAccessHint(width: min(full.width - 40, 520))
+                            .position(x: full.width / 2, y: insets.top + 56)
+                    }
                     if showWallpaperTip && !showRevealHint && !pointerRefused {
                         Label(L10n.text("Tip: Switch to a solid static wallpaper and set Screen Saver to \"Never\" in macOS System Settings for noticeably smoother performance."), systemImage: "speedometer")
                             .font(.system(size: 15, weight: .medium))
@@ -270,7 +275,9 @@ struct SessionView: View {
             .onChange(of: layout.shown) { shown = $0 }
         }
         .statusBarHidden(zoomed || Device.isPad)
-        .persistentSystemOverlays(.hidden)
+        // iPadOS asks for the second swipe at the bottom edge only while the app leaves the Home indicator to it: an app
+        // that hides the indicator goes Home with one. So Full macOS Focus keeps the thin line, dimmed.
+        .persistentSystemOverlays(macFocus ? .automatic : .hidden)
         .defersSystemGestures(on: macEdges)
         .sheet(isPresented: $showDetails) { details }
         .confirmationDialog(L10n.format("Force shut down \"%@\"?", String(describing: mac.name)), isPresented: $confirmStop, titleVisibility: .visible) {
@@ -738,6 +745,14 @@ struct SessionView: View {
                         }
                     }
                 }
+                if Device.isPad {
+                    Section(L10n.text("Full macOS Focus")) {
+                        Toggle(L10n.text("Full macOS Focus"), isOn: $macFocus)
+                        LabeledContent(L10n.text("Guided Access"), value: UIAccessibility.isGuidedAccessEnabled ? L10n.text("On") : L10n.text("Off"))
+                        Text(L10n.text("Applies at once here. Guided Access is iPadOS's own: triple-click the top button to start or end it."))
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
+                }
                 Section(L10n.text("Memory Status")) {
                     MemoryStatusView(ramMB: requestedRAMMB)
                 }
@@ -1106,6 +1121,11 @@ struct SessionView: View {
         henge_vm_set_cursor_style(Int32(cursorScale), sharpCursor ? 1 : 0)
         HengeLog.log("session", "active RAM \(ram) MB, CPUs \(bootCPUs), backing mode \(ramMode)")
         started = Date()
+        if macFocus { // the Mac's screen has the iPad to itself from the start; four fingers bring the toolbar
+            HengeLog.log("focus", "full macOS focus; Guided Access \(UIAccessibility.isGuidedAccessEnabled ? "on" : "off")")
+            hideControls()
+        }
+        var macUp = false
         var used = configuredMac
         used.lastUsed = started
         Machines.shared.update(used)
@@ -1168,6 +1188,11 @@ struct SessionView: View {
                     lastGPUSample = now
                     JITBootstrap.releaseLingeringDebugger()
                 }
+            }
+            // A Mac that runs its own programs this long after its start has started: automatic starts may go on.
+            if !macUp && tick >= 20 && henge_vm_guest_el0() != 0 {
+                macUp = true
+                MacFocus.noteUp()
             }
             if tick == 60 && !stillWallpaperTipShown { // about when the desktop is up after a login
                 stillWallpaperTipShown = true

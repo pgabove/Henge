@@ -179,7 +179,8 @@ final class JITCoordinator: ObservableObject {
             enable()
             return
         }
-        guard !autoTried, UserDefaults.standard.bool(forKey: Self.autoEnableKey) else { return }
+        // Full macOS Focus starts the Mac as iDream opens, which needs JIT whether or not its own switch is on.
+        guard !autoTried, UserDefaults.standard.bool(forKey: Self.autoEnableKey) || MacFocus.autoStarts() else { return }
         autoTried = true
         guard !JITBootstrap.ready else { return }
         guard HengeBuiltInJIT.isAvailable, hasPairing else {
@@ -189,6 +190,10 @@ final class JITCoordinator: ObservableObject {
         // The helper reaches this device through LocalDevVPN. When it is not connected, connect it first: LocalDevVPN
         // connects and comes back (henge://), and the return to the foreground goes on above.
         if LoopbackVPN.isInstalled, !LoopbackVPN.isConnected {
+            if MacFocus.autoStarts() {
+                waitForVPN()
+                return
+            }
             log("JIT at launch: no loopback VPN is connected; opening \(LoopbackVPN.name) to connect")
             awaitingVPN = true
             LoopbackVPN.open()
@@ -197,6 +202,59 @@ final class JITCoordinator: ObservableObject {
         log("turning JIT on at launch with built-in StikJIT")
         method = .builtIn
         enable()
+    }
+
+    /// JIT is on its way: being turned on, or waiting for the VPN it needs.
+    var launchPending: Bool { busy || awaitingVPN || waitingForVPN }
+
+    /// With Full macOS Focus the VPN may be connecting by itself at this moment (a Shortcuts automation that connects it
+    /// when iDream opens, or the VPN app's own always-on setting). Give it a few seconds before going to the VPN app.
+    @Published private(set) var waitingForVPN = false
+    private var vpnWait: Task<Void, Never>?
+
+    private func waitForVPN() {
+        log("JIT at launch: no loopback VPN is connected yet; waiting for it to connect by itself")
+        waitingForVPN = true
+        status = "Waiting for the loopback VPN to connect…"
+        vpnWait = Task { [weak self] in
+            for _ in 0..<16 {
+                try? await Task.sleep(nanoseconds: 500_000_000)
+                guard let self, !Task.isCancelled else { return }
+                guard LoopbackVPN.isConnected else { continue }
+                stopWaitingForVPN()
+                log("the loopback VPN connected by itself; turning JIT on with built-in StikJIT")
+                method = .builtIn
+                enable()
+                return
+            }
+            self?.openVPNForLaunch()
+        }
+    }
+
+    func stopWaitingForVPN() {
+        vpnWait?.cancel()
+        vpnWait = nil
+        guard waitingForVPN else { return }
+        waitingForVPN = false
+        status = nil
+    }
+
+    /// Full macOS Focus: opens the VPN app to connect; the return to the foreground goes on in enableAtLaunchIfAsked.
+    func openVPNForLaunch() {
+        stopWaitingForVPN()
+        guard UIApplication.shared.applicationState != .background else {
+            autoTried = false // iDream was left in the meantime: from the start again when it is back
+            return
+        }
+        guard !UIAccessibility.isGuidedAccessEnabled else { // no app can be opened from a Guided Access session
+            log("JIT at launch: Guided Access is on, so \(LoopbackVPN.name) can't be opened")
+            error = "Guided Access is on, so iDream can't open your VPN app. End Guided Access with a triple-click of the top button, connect the VPN, and open iDream again."
+            showSetup = true
+            return
+        }
+        log("JIT at launch: no loopback VPN is connected; opening \(LoopbackVPN.name) to connect")
+        awaitingVPN = true
+        LoopbackVPN.open()
     }
 
     func enable() {

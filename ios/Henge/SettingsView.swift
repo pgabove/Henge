@@ -19,6 +19,9 @@ struct SettingsView: View {
     @AppStorage(VolumeClicks.inputModeKey) private var inputMode = VolumeClicks.InputMode.touchscreen
     @AppStorage(EngineTuning.macTouchscreenKey) private var macTouchscreen = false
     @AppStorage(EngineTuning.macTouchscreenForceKey) private var macTouchscreenForce = false
+    @AppStorage(MacFocus.key) private var macFocus = false
+    @AppStorage(MacFocus.autoStartKey) private var focusAutoStart = true
+    @AppStorage(MacFocus.optionTabKey) private var focusOptionTab = true
     @AppStorage(VolumeClicks.modeKey) private var volumeMode = VolumeClicks.Mode.delayHold
     @AppStorage(VolumeClicks.swapKey) private var swapButtons = false
     @AppStorage(PhysicalMouseButtons.swapKey) private var swapMouseButtons = false
@@ -65,6 +68,26 @@ struct SettingsView: View {
         let _ = interfaceLocale
         NavigationStack {
             Form {
+                if Device.isPad {
+                    Section(L10n.text("Full macOS Focus")) {
+                        Toggle(L10n.text("Full macOS Focus"), isOn: $macFocus)
+                        Text(L10n.text("While a Mac runs, its screen has the iPad to itself: the toolbar starts hidden (tap with four fingers), a swipe from any edge goes to the Mac first and to iPadOS only when you swipe again, and shortcuts like ⌘F, ⌘W and ⌘Q go to the Mac's apps."))
+                            .font(.footnote).foregroundStyle(.secondary)
+                        if macFocus {
+                            Toggle(L10n.text("Start macOS When iDream Opens"), isOn: $focusAutoStart)
+                            if focusAutoStart {
+                                Text(L10n.text("Turns JIT on and starts the Mac you used last. Not Now stops it. JIT needs your loopback VPN: with a Shortcuts automation that connects it when iDream opens, there is nothing to tap."))
+                                    .font(.footnote).foregroundStyle(.secondary)
+                            }
+                            Toggle(L10n.text("⌥Tab and ⌥Space Act as ⌘Tab and ⌘Space"), isOn: $focusOptionTab)
+                            Text(L10n.text("iPadOS keeps ⌘Tab and ⌘Space for itself. On a hardware keyboard, use Option in their place."))
+                                .font(.footnote).foregroundStyle(.secondary)
+                            Text(L10n.text("Only Guided Access can switch the Dock, Control Center and app switching off. Turn it on once in Settings > Accessibility > Guided Access, then triple-click the top button while your Mac is on the screen."))
+                                .font(.footnote).foregroundStyle(.secondary)
+                        }
+                    }
+                    .listRowBackground(Desk.card)
+                }
                 Section(L10n.text("JIT Acceleration Engine")) {
                     LabeledContent(L10n.text("Status"), value: JITBootstrap.ready ? L10n.text("Enabled") : L10n.text("Disabled"))
                     Picker(L10n.text("Method"), selection: $jit.method) {
