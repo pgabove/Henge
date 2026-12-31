@@ -63,6 +63,13 @@ jobs:
         continue-on-error: true
         run: make -k test-macos-catalog test-mac-update test-install-safety
 
+      # A new Mac's own setup: the files put on its disk, and the script with stand-ins for macOS's tools.
+      - name: Check the Mac's own setup
+        working-directory: Henge
+        continue-on-error: true
+        timeout-minutes: 8
+        run: make -k test-apfs-add test-setup
+
       - name: Check the engine
         working-directory: Henge
         continue-on-error: true

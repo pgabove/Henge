@@ -61,6 +61,11 @@ struct SessionView: View {
     @State private var zoomFollowing: Task<Void, Never>?
     @State private var helperRunning = false
     @State private var helperOutdated = false
+    /// What the Mac's own setup says (MacSetup.swift), and whether native touch waits for it: on a Mac that sets itself
+    /// up, macOS takes fingers only once someone is logged in and the setup has tied the touchscreen to the screen.
+    /// Until then they are the pointer, or Setup Assistant and the login window could not be used.
+    @State private var setupReport: MacSetup.Report?
+    @State private var touchWaits = false
     @State private var shown = CGSize(width: 0.5, height: 0.5) // how much of the Mac's screen the zoomed view shows
     @Environment(\.scenePhase) private var scenePhase
 
@@ -77,7 +82,7 @@ struct SessionView: View {
     /// The Mac has its menu bar and Dock at the edges: in Touchscreen Style and with Native Touch a finger there is
     /// the Mac's first, and iPadOS's with a second swipe. Otherwise iPadOS holds such a touch back for a moment.
     private var macEdges: Edge.Set {
-        let native = nativeTouch && UserDefaults.standard.bool(forKey: EngineTuning.macTouchscreenKey)
+        let native = nativeTouch && !touchWaits && UserDefaults.standard.bool(forKey: EngineTuning.macTouchscreenKey)
         return native || touchMode == .touchscreen ? .all : []
     }
 
@@ -330,6 +335,7 @@ struct SessionView: View {
         .modifier(ExternalMacDisplayModifier(presentation: MacPresentation(display: display, aspect: mac.aspect)))
         .task(id: bootAttempt) { await run() }
         .task { await Sharing.followMacClipboard() }
+        .onReceive(NotificationCenter.default.publisher(for: .NSSystemTimeZoneDidChange)) { _ in Sharing.tellTimeZone() }
     }
 
     /// When there is something of the app's to point at, iPadOS gets its own pointer back.
@@ -778,12 +784,42 @@ struct SessionView: View {
                     Section(L10n.text("macOS Touchscreen (Experimental)")) {
                         Toggle(L10n.text("Native Touch (Touchscreen MacBook Pro Style)"), isOn: $nativeTouch)
                             .onChange(of: nativeTouch) { on in
-                                henge_vm_ts_force_touch(on ? 1 : 0)
-                                HengeLog.log("input", "native touch \(on ? "on" : "off")")
+                                if !touchWaits { henge_vm_ts_force_touch(on ? 1 : 0) }
+                                HengeLog.log("input", "native touch \(on ? "on" : "off")\(touchWaits ? ", waiting for the Mac's setup" : "")")
                             }
-                        Text(L10n.text("On: fingers go to macOS as real touches. Set Up Native Touch below comes first, once. If touches do nothing, tap four fingers for the toolbar and turn this off here. Applies at once."))
+                        Text(touchWaits
+                             ? L10n.text("Fingers move the pointer until someone is logged in to macOS and its touchscreen is ready. Then they go to macOS as real touches.")
+                             : L10n.text("On: fingers go to macOS as real touches. If touches do nothing, tap four fingers for the toolbar and turn this off here. Applies at once."))
                             .font(.footnote).foregroundStyle(.secondary)
                     }
+                }
+                Section(L10n.text("Mac Setup")) {
+                    if let setupReport {
+                        ForEach(setupReport.rows, id: \.name) { row in
+                            LabeledContent(L10n.text(row.name), value: L10n.text(row.value))
+                        }
+                    } else {
+                        LabeledContent(L10n.text("Status"), value: L10n.text(mac.setsItselfUp == true ? "Waiting for macOS" : "Not Set Up"))
+                    }
+                    Button {
+                        UIPasteboard.general.string = MacSetup.command
+                        copiedTerminalTag = "setup"
+                    } label: {
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(copiedTerminalTag == "setup" ? L10n.text("Copied: Set Up This Mac") : L10n.text("Set Up This Mac"))
+                                    .font(.system(size: 15, weight: .medium))
+                                Text(L10n.text("Only for a Mac that didn't do it by itself. Paste in Terminal, press Return and type your Mac password."))
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Image(systemName: copiedTerminalTag == "setup" ? "checkmark.circle.fill" : "doc.on.doc")
+                                .foregroundStyle(copiedTerminalTag == "setup" ? Color.green : Color.accentColor)
+                        }
+                    }
+                    Text(L10n.format("A Mac installed with this version sets itself up at its first start: this iPad's time zone (%@) and location, native touch, the clipboard and shared folder, and no automatic macOS updates.", MacTimeZone.identifier))
+                        .font(.footnote).foregroundStyle(.secondary)
                 }
                 Section(L10n.text("Terminal Commands")) {
                     Button {
@@ -801,42 +837,6 @@ struct SessionView: View {
                             Spacer()
                             Image(systemName: copiedTerminalTag == "touch" ? "checkmark.circle.fill" : "doc.on.doc")
                                 .foregroundStyle(copiedTerminalTag == "touch" ? Color.green : Color.accentColor)
-                        }
-                    }
-
-                    Button {
-                        UIPasteboard.general.string = MacTimeZone.command
-                        copiedTerminalTag = "timezone"
-                    } label: {
-                        HStack {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(copiedTerminalTag == "timezone" ? L10n.text("Copied: Match iPad Time Zone") : L10n.text("Match iPad Time Zone"))
-                                    .font(.system(size: 15, weight: .medium))
-                                Text(L10n.format("Sets macOS to %@ (this iPad's time zone) and stops it guessing from location. Paste in Terminal and press Return.", MacTimeZone.identifier))
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                            }
-                            Spacer()
-                            Image(systemName: copiedTerminalTag == "timezone" ? "checkmark.circle.fill" : "doc.on.doc")
-                                .foregroundStyle(copiedTerminalTag == "timezone" ? Color.green : Color.accentColor)
-                        }
-                    }
-
-                    Button {
-                        UIPasteboard.general.string = "sudo defaults write /Library/Preferences/com.apple.SoftwareUpdate AutomaticCheckEnabled -bool false; sudo defaults write /Library/Preferences/com.apple.SoftwareUpdate AutomaticDownload -bool false; sudo defaults write /Library/Preferences/com.apple.SoftwareUpdate AutomaticallyInstallMacOSUpdates -bool false; sudo defaults write /Library/Preferences/com.apple.SoftwareUpdate ConfigDataInstall -bool false; sudo defaults write /Library/Preferences/com.apple.SoftwareUpdate CriticalUpdateInstall -bool false; sudo defaults write /Library/Preferences/com.apple.commerce AutoUpdate -bool false; sudo defaults write /Library/Preferences/com.apple.SoftwareUpdate SplatEnabled -bool false; echo \"Auto-updates disabled\""
-                        copiedTerminalTag = "updates"
-                    } label: {
-                        HStack {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(copiedTerminalTag == "updates" ? L10n.text("Copied: Stop macOS Updates") : L10n.text("Stop macOS Updates"))
-                                    .font(.system(size: 15, weight: .medium))
-                                Text(L10n.text("Disables automatic macOS update checks & downloads"))
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                            }
-                            Spacer()
-                            Image(systemName: copiedTerminalTag == "updates" ? "checkmark.circle.fill" : "doc.on.doc")
-                                .foregroundStyle(copiedTerminalTag == "updates" ? Color.green : Color.accentColor)
                         }
                     }
 
@@ -1002,6 +1002,10 @@ struct SessionView: View {
             error = GuestMemory.lastFailure ?? L10n.format("Could not map the requested %@ of RAM. Check local storage and try again.", String(describing: GuestRAMBudget.text(requestedRAMMB)))
             return
         }
+        if let why = MacSetup.recover(disk: liveMac.disk) {
+            error = L10n.format("The Mac's disk could not be put back in order after an interrupted change, so it was not started: %@", why)
+            return
+        }
         var buffer = [CChar](repeating: 0, count: 256)
         JITBootstrap.releaseLingeringDebugger()
         Sharing.prepare()
@@ -1037,6 +1041,10 @@ struct SessionView: View {
             configuredMac.resolvedMLB
         )
         henge_vm_set_plain(configuredMac.updating == true ? 1 : 0)
+        setupReport = nil
+        touchWaits = configuredMac.setsItselfUp == true
+        MacSetup.touchWaits = touchWaits
+        if touchWaits { unsetenv("HV_TS_MODE") } // set by EngineTuning.apply for native touch; followSetup turns it on
         if configuredMac.updating == true { HengeLog.log("session", "ready for a macOS update: starting as a plain virtual Mac") }
         HengeLog.log(
             "session",
@@ -1086,6 +1094,11 @@ struct SessionView: View {
                                  InstantResume.file(for: configuredMac).path, InstantResume.ident(for: configuredMac, ramMB: ram, cpus: bootCPUCount), &buffer, buffer.count)
             if rc == 0 {
                 HengeLog.log("resume", String(format: "resumed in %.1f s", Date().timeIntervalSince(t0)))
+                if touchWaits && nativeTouchWorked(on: configuredMac) { // it goes on where it was
+                    touchWaits = false
+                    MacSetup.touchWaits = false
+                    henge_vm_ts_force_touch(nativeTouch ? 1 : 0)
+                }
             } else {
                 let reason = String(cString: buffer)
                 HengeLog.log("resume", "could not resume (\(reason)); snapshot retained")
@@ -1142,6 +1155,7 @@ struct SessionView: View {
                 break
             }
             tick += 1
+            followSetup()
             let report = tick % 10 == 0
             if showDetails || report {
                 let now = ProcessInfo.processInfo.systemUptime, blocks = henge_vm_blocks()
@@ -1179,6 +1193,31 @@ struct SessionView: View {
         }
     }
 
+    private func nativeTouchWorked(on mac: VirtualMac) -> Bool {
+        (UserDefaults.standard.stringArray(forKey: EngineTuning.nativeTouchSeenKey) ?? []).contains(mac.id.uuidString)
+    }
+
+    /// What the setup inside macOS says, into Details and the log. The first time that native touch works on a Mac it is
+    /// switched on for it; after that it is as the person has it.
+    private func followSetup() {
+        guard let now = MacSetup.report(), now != setupReport else { return }
+        setupReport = now
+        HengeLog.log("setup", now.rows.map { "\($0.name): \($0.value)" }.joined(separator: "; "))
+        guard now.touchWorks else { return }
+        let current = runningMac ?? mac
+        if !nativeTouchWorked(on: current) {
+            let seen = UserDefaults.standard.stringArray(forKey: EngineTuning.nativeTouchSeenKey) ?? []
+            UserDefaults.standard.set(seen + [current.id.uuidString], forKey: EngineTuning.nativeTouchSeenKey)
+            nativeTouch = true
+            henge_vm_ts_force_touch(1)
+            HengeLog.log("input", "native touch works on this Mac: on")
+        } else if touchWaits {
+            henge_vm_ts_force_touch(nativeTouch ? 1 : 0)
+        }
+        touchWaits = false
+        MacSetup.touchWaits = false
+    }
+
     private func stopTapped() {
         switch SessionPowerAction.onTap(nativeState: henge_vm_state(), displayedState: state) {
         case .confirm: confirmStop = true
@@ -1195,20 +1234,12 @@ struct SessionView: View {
 }
 
 /// The Mac inside iDream has no Wi-Fi to find where it is, so macOS's automatic time zone falls back to Cupertino
-/// (Pacific). This command sets the iPad's own time zone and turns the automatic one off. Setting it needs the Mac's
-/// password, so it is a command for Terminal and not something the sharing helper (a user agent) can do itself.
+/// (Pacific). Its own setup goes by the iPad's instead (tools/idream-setup.sh).
 enum MacTimeZone {
     /// The iPad's time zone, e.g. America/New_York; anything that is not a plain zone name falls back to UTC.
     static var identifier: String {
         let id = TimeZone.current.identifier
         let allowed = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_/+-")
         return !id.isEmpty && id.unicodeScalars.allSatisfy(allowed.contains) ? id : "UTC"
-    }
-
-    static var command: String {
-        let id = identifier
-        return "sudo defaults write /Library/Preferences/com.apple.timezone.auto Active -bool false; " +
-            "sudo systemsetup -settimezone \(id) 2>/dev/null || sudo ln -sf /var/db/timezone/zoneinfo/\(id) /etc/localtime; " +
-            "echo \"Time zone: $(readlink /etc/localtime)\"; date"
     }
 }

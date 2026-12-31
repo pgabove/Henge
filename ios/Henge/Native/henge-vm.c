@@ -18,6 +18,7 @@
 #include "dns_proxy.h"
 #include "vm.h"
 #include "install.h"
+#include "apfs_add.h"
 #include "snapshot.h"
 #include "audio_mac.h"
 #include "xhci.h"
@@ -452,6 +453,22 @@ char *henge_share_setup_status(void) { return hv_share_setup_status(); }
 long henge_share_setup_seen(void) { return hv_share_setup_seen(); }
 const char *henge_setup_daemon_plist(void) { return hv_share_setup_daemon_plist(); }
 const char *henge_touch_flag_plist(void) { return hv_share_touch_flag_plist(); }
+int henge_disk_add_setup(const char *disk, char *why, size_t why_len) {
+    const char *daemon = hv_share_setup_daemon_plist(), *flag = hv_share_touch_flag_plist();
+    const HvApfsFile files[] = {
+        {"/Library/LaunchDaemons/com.idream.setup.plist", daemon, strlen(daemon), 0644},
+        {"/Library/Preferences/FeatureFlags/Domain/backboardd.plist", flag, strlen(flag), 0644},
+    };
+    int rc = hv_apfs_add(disk, files, 2, why, why_len);
+    fprintf(stderr, "henge: the setup files %s%s\n", rc == 0 ? "are on the new Mac's disk" : "were not added: ", rc == 0 ? "" : why);
+    return rc == 0 ? 0 : -1;
+}
+int henge_disk_recover_setup(const char *disk, char *why, size_t why_len) {
+    if (!hv_apfs_undo_pending(disk)) return 0;
+    int rc = hv_apfs_recover(disk, why, why_len);
+    fprintf(stderr, "henge: an interrupted change of the disk %s%s\n", rc == 0 ? "was taken back" : "could not be taken back: ", rc == 0 ? "" : why);
+    return rc == 0 ? 0 : -1;
+}
 void henge_vm_set_mdns_handler(henge_mdns_tx_cb cb) {
     hv_net_set_mdns_handler(cb);
 }

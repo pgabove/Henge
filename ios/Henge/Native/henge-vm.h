@@ -88,6 +88,11 @@ char *henge_share_setup_status(void);
 long henge_share_setup_seen(void);
 const char *henge_setup_daemon_plist(void);
 const char *henge_touch_flag_plist(void);
+/* Puts them there, in the disk image of a Mac that was just installed, never started, and is not running
+   (host/apfs_add.h). 0, or -1 with nothing changed and why in one line. henge_disk_recover_setup takes back what an
+   interrupted one left half written: before every start; -1 means the disk must not be used. */
+int henge_disk_add_setup(const char *disk, char *why, size_t why_len);
+int henge_disk_recover_setup(const char *disk, char *why, size_t why_len);
 typedef void (*henge_mdns_tx_cb)(const uint8_t *payload, uint32_t len);
 void henge_vm_set_mdns_handler(henge_mdns_tx_cb cb);
 void henge_vm_inject_mdns_ipv4(const uint8_t *payload, uint32_t len, uint32_t src_ip_be, uint16_t src_port);

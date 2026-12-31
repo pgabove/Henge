@@ -58,7 +58,8 @@ new_log() {
 
 # ---- iDream ----
 
-ask() { curl -fs --connect-timeout 5 -m "${2:-20}" "$IDREAM/$1"; }
+# The keepalive is for a Mac that was paused and goes on in another run of the app, which knows nothing of the request.
+ask() { curl -fs --connect-timeout 5 --keepalive-time 20 -m "${2:-20}" "$IDREAM/$1"; }
 
 fetch() { # what, to where: whole or not at all
     curl -fs --connect-timeout 5 -m 60 -o "$2" "$IDREAM/$1" && [ -s "$2" ] && return 0
@@ -460,7 +461,13 @@ set_location() { # latitude, longitude, metres of accuracy
         location_settings write com.apple.locationd SimulatedLocationAccuracy -float "$3" &&
         location_settings write com.apple.locationd SimulatedLocationType -int 1 &&
         [ "$(location_key AllowSimulatedLocations)" = 1 ] || return 1
-    restart_locationd
+    restart_locationd || return 2
+}
+
+# locationd's own word that it goes by that position, in the last minutes.
+location_in_use() {
+    log show --last 3m --info --style compact --predicate 'process == "locationd" AND eventMessage CONTAINS "simulated location from defaults"' 2>/dev/null |
+        grep -v 'eventMessage CONTAINS' | grep -q 'simulated location from defaults'
 }
 
 location_back() {
@@ -493,7 +500,10 @@ step_location() {
         all="$(location_settings read com.apple.locationd 2>/dev/null)"
         case "$all" in
         *"LocationServicesEnabled = 0;"*) note location ok "off in System Settings"; return ;;
-        *"AllowSimulatedLocations = 1;"*) note location ok "set"; return ;;
+        *"AllowSimulatedLocations = 1;"*)
+            [ "$SAID_location" = "restart once" ] || note location ok "set"
+            return
+            ;;
         esac
         AT="" # an update of macOS may have thrown it away
     fi
@@ -511,12 +521,19 @@ take_location() { # LAT, LON and ACC, from follow
         return
     fi
     AT="$LAT,$LON" AT_TIME="$(date +%s)"
-    if set_location "$LAT" "$LON" "${ACC:-50}"; then
+    set_location "$LAT" "$LON" "${ACC:-50}"
+    case $? in
+    0)
         (umask 077 && echo "$AT" >"$STATE/location")
-        note location ok "set"
-    else
-        note location bad "macOS did not take it"
-    fi
+        sleep 5
+        if location_in_use; then note location ok "in use"; else note location ok "set"; fi
+        ;;
+    2) # it is there for locationd's next start, which is the Mac's
+        (umask 077 && echo "$AT" >"$STATE/location")
+        note location restart "restart once"
+        ;;
+    *) note location bad "macOS did not take it" ;;
+    esac
 }
 
 # ---- all of it ----

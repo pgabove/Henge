@@ -108,7 +108,7 @@ struct Trackpad: UIViewRepresentable {
         /// them (or they are forced) and this surface covers the Mac's picture.
         private func nativeWanted() -> Bool {
             guard screenRect.width > 1, screenRect.height > 1 else { return false }
-            return henge_vm_ts_mode() == 2
+            return !MacSetup.touchWaits && henge_vm_ts_mode() == 2
         }
 
         private func nativePoint(_ touch: UITouch) -> (Int32, Int32) {
