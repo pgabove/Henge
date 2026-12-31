@@ -29,7 +29,7 @@ enum Sharing {
 
     /// The iPad's time zone, for the Mac's own setup (MacSetup.swift): before a start, and whenever it changes.
     static func tellTimeZone() {
-        TimeZone.resetSystemTimeZone()
+        NSTimeZone.resetSystemTimeZone() // TimeZone's own is not public
         henge_share_set_timezone(MacTimeZone.identifier)
     }
 
