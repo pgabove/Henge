@@ -113,6 +113,7 @@ struct InstallView: View {
                 Text(importError ?? "")
             }
             .onAppear { loadImported() }
+            .task { if await MacOSCatalog.refresh() { refresh += 1 } }
             .confirmationDialog(
                 dialogTitle,
                 isPresented: Binding(get: { activeDialog != nil }, set: { if !$0 { activeDialog = nil } }),
@@ -487,14 +488,15 @@ struct InstallView: View {
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
                     Text(r.name).font(.system(size: 16, weight: .medium)).foregroundStyle(Desk.text)
-                    if r.id == "26B123" || r.name.contains("27.2") {
+                    if r.id == MacOSRelease.recommended.id {
                         Text(L10n.text("Recommended"))
                             .font(.system(size: 10, weight: .bold))
                             .padding(.horizontal, 7)
                             .padding(.vertical, 2)
                             .background(Desk.accent.opacity(0.22), in: Capsule())
                             .foregroundStyle(Desk.accentLight)
-                        Text(L10n.text("Tested • Apple ID"))
+                    } else if r.id == "26B123" || r.id == "26C62" {
+                        Text(L10n.text("Tested"))
                             .font(.system(size: 10, weight: .bold))
                             .padding(.horizontal, 7)
                             .padding(.vertical, 2)

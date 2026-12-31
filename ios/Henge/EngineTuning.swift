@@ -15,6 +15,14 @@ enum EngineTuning {
     static let macTouchscreenKey = "idream.macTouchscreen"
     static let macTouchscreenForceKey = "idream.macTouchscreen.forceTouches"
 
+    /// How this iDream starts out on a new install: the settings the touchscreen Mac was tested with. Anything chosen
+    /// in Settings wins.
+    static func registerFirstSettings(_ d: UserDefaults = .standard) {
+        var first: [String: Any] = [macTouchscreenKey: true, pCoreQosKey: true]
+        if Device.maxDisplayRefreshHz >= 120 { first[refreshKey] = 120 }
+        d.register(defaults: first)
+    }
+
     static let defaults: [String: String] = [
         // 60, not 120: every frame macOS draws is emulated and replayed, so 120 Hz
         // halves the CPU left for apps for animation few will notice.

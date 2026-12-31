@@ -134,6 +134,19 @@ test-sill-controls: $(B)/test_sill_controls
 	$(B)/test_sill_controls
 .PHONY: test-sill-controls
 
+# Apple's list of macOS versions, and the copy that a macOS update can be undone with.
+$(B)/test_macos_catalog: ios/Henge/MacOSCatalog.swift tests/test_macos_catalog.swift | $(B)
+	xcrun --sdk macosx swiftc -swift-version 5 -warnings-as-errors -parse-as-library $^ -o $@
+
+$(B)/test_mac_update: ios/Henge/MacUpdate.swift tests/test_mac_update.swift | $(B)
+	xcrun --sdk macosx swiftc -swift-version 5 -warnings-as-errors -parse-as-library $^ -o $@
+
+test-macos-catalog: $(B)/test_macos_catalog
+	$(B)/test_macos_catalog
+test-mac-update: $(B)/test_mac_update
+	$(B)/test_mac_update
+.PHONY: test-macos-catalog test-mac-update
+
 $(B)/test_pvg_lifecycle: tests/test_pvg_lifecycle.m devices/pvg_object_table.h $(ENGINE) $(DEV)
 	$(CC) $(CFLAGS) -fobjc-arc tests/test_pvg_lifecycle.m $(ENGINE) $(DEV) $(METAL_LIBS) -o $@
 
@@ -164,6 +177,12 @@ $(B)/test_%: tests/test_%.c tests/%_programs.S tests/harness.S tests/harness.h $
 test: all
 test test-core: $(TESTS)
 	@ulimit -s 65520; for t in $(TESTS); do echo "== $$t"; $$t || exit 1; done # a test keeps a whole HvCpu (2 MB of TLB and more) on its stack
+
+# Every one of them, also after one fails; the failures are named at the end.
+check-engine: $(TESTS)
+	@ulimit -s 65520; bad=; for t in $(TESTS); do $$t >$$t.log 2>&1 && echo "ok    $$t" || { bad="$$bad $$t"; echo "FAIL  $$t"; tail -15 $$t.log; }; done; \
+	[ -z "$$bad" ] || { echo "failed:$$bad"; exit 1; }
+.PHONY: check-engine
 
 $(B):
 	mkdir -p $(B)

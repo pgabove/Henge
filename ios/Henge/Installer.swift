@@ -12,9 +12,20 @@ struct MacOSRelease: Identifiable, Hashable {
     /// (installed and set up on the Mac in phone mode: Sonoma 21 GB, Ventura 19 GB).
     var macBytes: Int64 = 24 << 30
 
-    /// The builds offered, oldest first. Apple's catalog (mesu.apple.com) only lists the newest;
-    /// these are the same images from Apple's CDN, and Apple still signs them for virtual Macs.
-    static let all: [MacOSRelease] = [
+    /// The builds offered, oldest first: those below, and Apple's newest when it is none of them (MacOSCatalog).
+    static var all: [MacOSRelease] { builtIn + [fromCatalog].compactMap { $0 } }
+
+    /// The newest macOS Apple's catalog named, when this list doesn't have it yet.
+    private static var fromCatalog: MacOSRelease? {
+        guard let entry = MacOSCatalog.saved(), !builtIn.contains(where: { $0.id == entry.build }),
+              let last = builtIn.last, entry.build.compare(last.id, options: .numeric) == .orderedDescending else { return nil }
+        return MacOSRelease(id: entry.build, name: "macOS \(entry.version)", url: entry.url, bytes: entry.bytes ?? last.bytes,
+                            note: "Apple's newest macOS. Nobody has tested it in iDream yet.")
+    }
+
+    /// Apple's catalog (mesu.apple.com) only lists the newest; these are the same images from Apple's CDN, and Apple
+    /// still signs them for virtual Macs.
+    private static let builtIn: [MacOSRelease] = [
         /* macOS Monterey 12.6 (21G115, 2022FallFCS/fullrestores/012-40537/0EC7C669-13E9-49FB-BD64-9EECC1D174B2) installs and boots,
            but its GPU driver (protocol 0x1f) never starts WindowServer's GPU work under Henge yet: not offered until it does. */
         MacOSRelease(id: "22G120", name: "macOS Ventura 13.6",
@@ -34,11 +45,14 @@ struct MacOSRelease: Identifiable, Hashable {
                      bytes: 24_409 << 20, note: "Primary tested version with full Apple ID, iCloud & feature support. Most demanding — best suited for iPad Pro."),
         MacOSRelease(id: "26C62", name: "macOS 27.3",
                      url: URL(string: "https://updates.cdn-apple.com/2026FallFCS/4686dae0-e307-41d0-91de-505318423d84/UniversalMac_27.3_26C62_Restore.ipsw")!,
-                     bytes: 24_500 << 20, note: "Latest macOS 27.3 release with Apple ID , iCloud & native touch support iCloud support. Best suited for iPad Pro."),
+                     bytes: 24_500 << 20, note: "Native touch is tested with this version. Best suited for iPad Pro."),
+        MacOSRelease(id: "26C91", name: "macOS 27.3.1",
+                     url: URL(string: "https://updates.cdn-apple.com/2026FallFCS/b4fd2908-58c9-4027-b19b-0a631089ba22/UniversalMac_27.3.1_26C91_Restore.ipsw")!,
+                     bytes: 24_540 << 20, note: "Fixes for macOS 27.3, from December 21. Best suited for iPad Pro."),
     ]
 
-    /// Selected in the Install tab when nothing is downloaded yet: primary tested build.
-    static let recommended = all.first { $0.id == "26C62" } ?? all.first { $0.id == "26B123" } ?? all[0]
+    /// Selected in the Install tab when nothing is downloaded yet: the newest that iDream itself lists.
+    static let recommended = builtIn.last ?? builtIn[0]
 }
 
 /// Downloads a restore image and installs it on a new virtual Mac, on the

@@ -12,6 +12,7 @@ struct HengeApp: App {
         // allocator's first lines land in Documents/idream.log too.
         HengeLog.start()
         HengeLog.log("boot", "address space: \(henge_largest_reservation_gb()) GB can be reserved in one piece")
+        EngineTuning.registerFirstSettings()
         EngineTuning.apply()
         HengeLog.logFootprint("app-launch")
         JITBootstrap.noteLaunchState()

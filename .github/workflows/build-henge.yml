@@ -57,6 +57,18 @@ jobs:
         continue-on-error: true
         run: make test-sill-controls
 
+      # The same for the macOS list, a macOS update that is undone, the storage rules and the engine.
+      - name: Check the macOS list, updates and storage
+        working-directory: Henge
+        continue-on-error: true
+        run: make -k test-macos-catalog test-mac-update test-install-safety
+
+      - name: Check the engine
+        working-directory: Henge
+        continue-on-error: true
+        timeout-minutes: 12
+        run: make -k check-engine
+
       # fetch_deps.sh copies prebuilt pieces out of a BUILT Husk checkout:
       # StikJIT.xcframework (vendored in Husk's repo, comes with checkout),
       # libhusk_rppairing.a (scripts/build_rppairing_ios.sh) and the
