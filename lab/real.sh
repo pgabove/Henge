@@ -10,19 +10,19 @@ clang -std=c11 -Wall -Wextra -Werror -O2 -g -DHV_APFS_TEST -I../host ../tools/ap
 mdutil -a -i off >/dev/null 2>&1
 I=/tmp/real.img; T=/tmp/try.img; SP=/Library/LaunchDaemons/com.idream.setup.plist; FF=/Library/Preferences/FeatureFlags/Domain/backboardd.plist
 log fetch; al 1500 python3 real.py ${REAL:-cirruslabs/macos-tahoe-vanilla} ${TAG:-latest} $I || exit 1
-log fetched; if [ "$(head -c 4 $I)" = shdw ]; then # Apple's own sparse format: copy it out to a raw image, like the app's
+log fetched; if [ "$(head -c 4 $I)" = shdw ] && [ -z "$DIRECT" ]; then # Apple's own sparse format: copy it out to a raw image, like the app's
   mv $I /tmp/real.asif; diskutil image attach --noMount /tmp/real.asif | tee /tmp/att; D=$(awk '/GUID_partition_scheme/{print $1}' /tmp/att); [ -n "$D" ] || D=$(grep -o '/dev/disk[0-9]*' /tmp/att | head -1)
   diskutil info "$D" | grep "Disk Size"; al 1200 dd if=/dev/r${D#/dev/} of=$I bs=8m conv=sparse 2>&1 | tail -2; diskutil eject "$D"; rm /tmp/real.asif; log copied; fi
 ls -ls $I; df -h /tmp | tail -1
-at() { D=$(hdiutil attach -nomount -imagekey diskimage-class=CRawDiskImage "$1" | awk '/GUID_partition_scheme/{print $1}'); sleep 3; C=""; for P in $(diskutil list "$D" | awk '/Apple_APFS Container/{for(i=1;i<=NF;i++)if($i=="Container")print $(i+1)}'); do
+at() { if [ -n "$DIRECT" ]; then D=$(diskutil image attach --noMount "$1" | awk '/GUID_partition_scheme/{print $1}'); ln -sfn $D /tmp/thedisk; else D=$(hdiutil attach -nomount -imagekey diskimage-class=CRawDiskImage "$1" | awk '/GUID_partition_scheme/{print $1}'); ln -sfn "$1" /tmp/thedisk; fi; sleep 3; C=""; for P in $(diskutil list "$D" | awk '/Apple_APFS Container/{for(i=1;i<=NF;i++)if($i=="Container")print $(i+1)}'); do
   X=$(diskutil apfs list "$P" | sed -n 's/.*APFS Volume Disk (Role): *\([a-z0-9]*\) *(Data).*/\1/p' | head -1); [ -n "$X" ] && C=$P V=$X; done; echo "$D: container $C, Data $V"; }
 de() { for i in 1 2 3 4 5 6; do hdiutil detach "$D" >/dev/null 2>&1 && return; sleep 1; done; hdiutil detach -force "$D"; }
-echo "=== would it work?"; time ./b/apfs_add -n $I $SP=setup.plist $FF=ff.plist
+echo "=== would it work?"; [ -n "$DIRECT" ] && { I=/tmp/real.asif; T=/tmp/try.asif; mv /tmp/real.img $I; at $I; time ./b/apfs_add -n /tmp/thedisk $SP=setup.plist $FF=ff.plist; de; } || time ./b/apfs_add -n $I $SP=setup.plist $FF=ff.plist
 echo "=== before"; cp -c $I $T; at $T; diskutil list $D; diskutil apfs list $C | head -60
 log fsck; time al 900 fsck_apfs -n /dev/r$C | tee /tmp/f1 | tail -40; mkdir -p /tmp/m; mount -t apfs -o nobrowse,owners /dev/$V /tmp/m
 ls -lOd /tmp/m/Library /tmp/m/Library/LaunchDaemons /tmp/m/Library/Preferences; ls -ld /tmp/m/Library/Preferences/FeatureFlags; python3 manifest.py /tmp/m > /tmp/man1; wc -l /tmp/man1; umount /tmp/m; de; rm $T
 [ -s /tmp/man1 ] && [ $(wc -l < /tmp/man1) -gt 100 ] || fail "the volume did not mount"
-echo "=== add"; cp -c $I $T; time ./b/apfs_add $T $SP=setup.plist $FF=ff.plist; ls /tmp/try.img*
+echo "=== add"; cp -c $I $T; [ -n "$DIRECT" ] && at $T || ln -sfn $T /tmp/thedisk; time ./b/apfs_add /tmp/thedisk $SP=setup.plist $FF=ff.plist; ls /tmp/thedisk*; [ -n "$DIRECT" ] && { sync; de; }
 at $T; log fsck; al 900 fsck_apfs -n /dev/r$C > /tmp/f2; echo "fsck rc $?"; sed 's/disk[0-9s]*/diskN/g' /tmp/f1 > /tmp/g1; sed 's/disk[0-9s]*/diskN/g' /tmp/f2 > /tmp/g2; diff /tmp/g1 /tmp/g2 && echo "fsck says the same as before"; tail -4 /tmp/f2
 mount -t apfs -o nobrowse,owners /dev/$V /tmp/m && for f in $SP $FF; do ls -lO@ /tmp/m$f; plutil -lint /tmp/m$f; done
 cmp /tmp/m$SP setup.plist && cmp /tmp/m$FF ff.plist && echo "contents right"; ls -ld /tmp/m/Library/Preferences/FeatureFlags /tmp/m/Library/Preferences/FeatureFlags/Domain
