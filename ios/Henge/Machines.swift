@@ -331,6 +331,11 @@ final class Machines: ObservableObject {
                 try fm.copyItem(at: from, to: dest.appendingPathComponent(name))
             }
             if hasRawDisk {
+                // host/apfs_add.c: a change to the disk that was cut short is taken back when the Mac starts, with this.
+                let undo = folder.appendingPathComponent("disk.img.apfs-undo")
+                if MachineStorageSafety.isRegularFile(undo, within: approvedSource) {
+                    try fm.copyItem(at: undo, to: dest.appendingPathComponent(undo.lastPathComponent))
+                }
                 if move { try fm.moveItem(at: rawDisk, to: mac.disk) }
                 else { try fm.copyItem(at: rawDisk, to: mac.disk) }
             } else {
@@ -349,6 +354,7 @@ final class Machines: ObservableObject {
                 for name in Self.required {
                     _ = try? MachineStorageSafety.removeRegularFile(folder.appendingPathComponent(name), approvedRoot: approvedSource)
                 }
+                _ = try? MachineStorageSafety.removeRegularFile(folder.appendingPathComponent("disk.img.apfs-undo"), approvedRoot: approvedSource)
                 if !hasRawDisk {
                     _ = try? MachineStorageSafety.removeRegularFile(packedDisk, approvedRoot: approvedSource)
                 }
@@ -424,6 +430,7 @@ final class Machines: ObservableObject {
             )
             close(marker)
             Self.writePortableManifest(for: mac, in: partial)
+            try MacSetup.makeWhole(disk: mac.disk)
             try fm.copyItem(at: mac.rom, to: partial.appendingPathComponent("AVPBooter.vmapple2.bin"))
             try fm.copyItem(at: mac.aux, to: partial.appendingPathComponent("auxiliary.bin"))
             let source = mac.disk.path, target = partial.appendingPathComponent(Self.packedDisk).path
@@ -480,7 +487,10 @@ final class Machines: ObservableObject {
 
     /// Gets a Mac ready to update macOS from inside: a copy of it is kept, and it starts as a plain virtual Mac.
     func beginUpdate(_ mac: VirtualMac, onComplete: @escaping (VirtualMac) -> Void) {
-        changeForUpdate(mac, to: true, onComplete: onComplete) { try MacUpdate.keep(in: $0) }
+        changeForUpdate(mac, to: true, onComplete: onComplete) {
+            try MacSetup.makeWhole(disk: $0.appendingPathComponent("disk.img"))
+            try MacUpdate.keep(in: $0)
+        }
     }
 
     /// The updated macOS stays, and the copy from before goes.
@@ -582,6 +592,7 @@ final class Machines: ObservableObject {
         validating driveTarget: ExternalDriveTarget?
     ) async throws {
         try await Task.detached(priority: .userInitiated) {
+            try MacSetup.makeWhole(disk: diskURL)
             let fd = try MachineStorageSafety.openRegularFile(
                 diskURL, approvedRoot: approvedRoot, flags: O_RDWR, validating: driveTarget
             )
@@ -1302,6 +1313,7 @@ final class Machines: ObservableObject {
     ) async throws {
         try await Task.detached(priority: .userInitiated) {
             let fm = FileManager.default
+            try MacSetup.makeWhole(disk: sourceDir.appendingPathComponent("disk.img"))
             for name in ["AVPBooter.vmapple2.bin", "auxiliary.bin", "machine.json", installedMarker, "preview.jpg"] {
                 let src = sourceDir.appendingPathComponent(name)
                 if fm.fileExists(atPath: src.path) {

@@ -1628,9 +1628,10 @@ int hv_apfs_recover(const char *disk, char *why, size_t why_len) {
         else no(c, "the disk could not be opened for writing: %s", strerror(errno));
         goto out;
     }
-    /* Only the disk it was made for, in the state it was made for: a newer checkpoint means that the Mac has
-       run since, which it does only once everything was written. */
-    int ours = fstat(fd, &ds) == 0 && (uint64_t)ds.st_size == g64(j + 40);
+    /* Only the container it was made for, in the state it was made for: a newer checkpoint means that the Mac
+       has run since. Its size says nothing: the disk may have been made bigger before the first start. */
+    if (fstat(fd, &ds) != 0) { no(c, "the disk could not be read"); goto out; }
+    int ours = (uint64_t)ds.st_size >= BS && base <= (uint64_t)ds.st_size - BS;
     if (ours && read_all(fd, b, BS, base) != 0) { no(c, "the disk could not be read"); goto out; }
     for (uint64_t i = 0; ours && i < n; i++) /* block 0 as it was, should it be cut short right now */
         if (g64(j + 64 + i * (8 + BS)) == base) memcpy(b, j + 72 + i * (8 + BS), BS);
