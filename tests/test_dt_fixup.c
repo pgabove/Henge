@@ -578,7 +578,7 @@ static void build_tree_adt(void) {
     a_u32(2);
     a_u32(0);
     a_prop("name", "arm-io\0", 7);
-    a_prop("compatible", "arm-io,vmapple1\0", 18);
+    a_prop("compatible", "arm-io,vmapple1\0", 17);
 }
 
 /* The tree's model and product name are the ECID profile's real ones, not the stock strings: the
