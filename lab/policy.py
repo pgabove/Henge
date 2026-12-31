@@ -99,60 +99,48 @@ for o,t,nb,N,cnt,op in found[:4]:
                 n=node(y); line.append('%s-> %d %s'%(tag,y,'end action '+n[2:].hex() if n[0] else 'test %d %s'%(n[1],lit(struct.unpack_from('<H',n,2)[0]) or n[2:4].hex())))
             print('   ',x,*line)
 
-print('\n===== the rules in question, followed test by test')
-o,t,nb,N,cnt,op=found[0]
+
+print('\n===== names behind the numbers')
+o,t,nb,N,cnt,op=found[0]; OPS=names[:N]
 def raw(a,n=140): return b[nb+8*cnt+8*a:nb+8*cnt+8*a+n]
 def show(s): return ''.join(chr(c) if 32<=c<127 else '.' for c in s)
-OPS=names[:N]; print('names with storage/preference:',[n for n in names if 'storage' in n or 'preference' in n])
-def txt(n):
-    f,a,m,u=n[1],*struct.unpack_from('<HHH',n,2); return 'test %d %s'%(f,lit(a) or hex(a))
-for name in ('signal','boot-arg-set'):
-    g=reach(op[OPS.index(name)])
-    print('--',name); [print('   ',x,g[x].hex(),'' if g[x][0] else txt(g[x])) for x in sorted(g)]
-print('-- the signal rule\'s test 53, raw text:',show(raw(0xebf,(0xecd-0xebf)*8)))
-print('kinds of end:',collections.Counter(node(x).hex()[:8] for x in range(cnt) if node(x)[0]==1))
-# who is asked about a path under /private/var/db/locationd
-NONE=set()
-CFPREFSD={'com.apple.private.security.storage.CoreRoutine','com.apple.private.security.storage.preferences'}
-LOCATIOND={'com.apple.private.security.storage.locationd','com.apple.private.security.storage.containers','com.apple.private.security.daemon-container','com.apple.security.system-container'}
-def run(name,cls,ents,sip43):
-    x=op[OPS.index(name)]; tr=[]; k=0
-    while k<4000:
-        k+=1; n=node(x)
-        if n[0]: return n,tr
+print('test 51 before the end:',show(raw(0x927,160)))
+print('end 8062: change 9 with text',lit(0xc9),'|',show(raw(0xc9,60)))
+mods=collections.defaultdict(collections.Counter)
+for x in range(cnt):
+    n=node(x)
+    if n[0]==1 and n[2:4]==b'\0\x80': a,v=struct.unpack_from('<HH',n,4); mods[a][lit(v) or hex(v)]+=1
+for a,c in mods.items(): print('change',a,len(c),'texts:',', '.join(sorted(c))[:1500])
+def chain(x,k=16):
+    for _ in range(k):
+        n=node(x)
+        if n[0]: print('      ',x,n.hex(),'END',lit(struct.unpack_from('<H',n,6)[0]) or ''); return
+        f,a,m,u=n[1],*struct.unpack_from('<HHH',n,2); print('      ',x,'test',f,lit(a) or hex(a),'yes->',m,node(m).hex() if node(m)[0] else '','no->',u); x=u
+for name in ('file-write-data','file-write-create','file-write-unlink'):
+    r=reach(op[OPS.index(name)])
+    for y in sorted(r):
+        n=r[y]
+        if n[0]==0 and n[1]==58 and lit(struct.unpack_from('<H',n,2)[0])=='locationd':
+            pre=[(q,node(q)[1],lit(struct.unpack_from('<H',node(q),2)[0]) or hex(struct.unpack_from('<H',node(q),2)[0]),'yes' if struct.unpack_from('<H',node(q),4)[0]==y else 'no') for q in r if node(q)[0]==0 and y in struct.unpack_from('<HH',node(q),4)]
+            print(name,'storage-class test at',y,'reached from',pre[:4]); chain(struct.unpack_from('<H',n,4)[0])
+# which tests of kind 43 sit on the way from the start to the storage-class test?
+c43=collections.Counter()
+for name in ('file-write-data','file-read-data','signal'):
+    c=collections.Counter(); r=reach(op[OPS.index(name)])
+    for y,n in r.items():
+        if n[0]==0 and n[1]==43: c[struct.unpack_from('<H',n,2)[0]]+=1
+    print(name,'kind-43 arguments',dict(c))
+def run(name,cls,ents,attr):
+    x=op[OPS.index(name)]; hist=[]
+    for _ in range(4000):
+        n=node(x)
+        if n[0]: return n,hist
         f,a,m,u=n[1],*struct.unpack_from('<HHH',n,2); s=lit(a)
-        if f==58: r=(s==cls)
-        elif f==87: r=s in ents
-        elif f==43: r=sip43
-        else: r=False
-        tr.append((x,f,s or hex(a),r)); x=m if r else u
-    return None,tr
-for name in ('file-read-data','file-write-data','file-write-create','file-write-unlink','file-write-owner','user-preference-read','user-preference-write'):
-    if name not in OPS: continue
-    for who,ents in (('no entitlement',NONE),('cfprefsd',CFPREFSD),('locationd',LOCATIOND)):
-        for cls in ('locationd','locationd-private',None):
-            for s43 in (False,True):
-                n,tr=run(name,cls,ents,s43)
-                yes=[('%d:%s'%(f,s)) for x,f,s,r in tr if r]
-                print('%-22s %-14s class %-17s test43=%d -> %s after %d tests; true: %s; last: %s'%(name,who,cls,s43,n.hex() if n else '?',len(tr),yes[-4:],[('%d:%s'%(f,s))[:60] for x,f,s,r in tr[-4:]]))
-print('-- what follows the storage-class test for locationd when nobody holds the entitlement (file-write-data)')
-x=op[OPS.index('file-write-data')]
-st=[y for y in reach(x) if node(y)[1]==58 and node(y)[0]==0 and lit(struct.unpack_from('<H',node(y),2)[0])=='locationd']
-for s0 in st[:2]:
-    y=struct.unpack_from('<H',node(s0),4)[0]
-    for _ in range(14):
-        n=node(y); print('    ',y,n.hex(),'END' if n[0] else txt(n)); 
-        if n[0]: break
-        y=struct.unpack_from('<H',n,6)[0]
-print('-- how a path gets the class')
-for i,nm in enumerate(names):
-    if 'storage-class' in nm and i<N:
-        g=reach(op[i]); print(nm,'nodes',len(g),'ends',collections.Counter(n.hex() for n in g.values() if n[0]).most_common(4))
-        ends={x for x,n in g.items() if n[0] and any((lit(v) or '').startswith('locationd') for v in struct.unpack_from('<HHH',n,2))}
-        print('ends for locationd',[(e,node(e).hex(),[lit(v) for v in struct.unpack_from('<HHH',node(e),2)]) for e in ends])
-        for e in ends:
-            for x,n in g.items():
-                if n[0]==0 and e in struct.unpack_from('<HH',n,4):
-                    a=struct.unpack_from('<H',n,2)[0]; print('   ',x,'->',e,'test',n[1],'arg',hex(a),'text',show(raw(a,96)))
-i=b.find(b'db/locationd',places[0]-4); print('around db/locationd:',show(b[i-120:i+140]))
-print('text offset units:',hex((i-(nb+8*cnt))//8))
+        r=(s==cls) if f==58 else (s in ents) if f==87 else (a in attr) if f==43 else False
+        if r: hist.append('%d:%s'%(f,s or hex(a)))
+        x=m if r else u
+CF={'com.apple.private.security.storage.CoreRoutine','com.apple.private.security.storage.preferences'}
+for attr in ((),(7,),(8,),(7,8),(0,),(2,),(5,),(6,),(9,),(10,),(0,2,5,6,7,8,9,10)):
+    for who,e in (('nobody',set()),('cfprefsd',CF)):
+        for name in ('file-write-data','file-write-create','file-read-data'):
+            n,h=run(name,'locationd',e,set(attr)); print('attributes',attr,who,name,'->',n.hex(),lit(struct.unpack_from('<H',n,6)[0]) if n[2:4]==b'\0\x80' else ('refused' if n[1]&1 else 'allowed'),h[-3:])
