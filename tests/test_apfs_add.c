@@ -908,6 +908,12 @@ static void test_undo_guard(void) {
     CHECK(hv_apfs_recover(disk, why, sizeof why) != 0 && same(img, n), "a damaged undo file was used");
     CHECK(hv_apfs_add(disk, want, count, why, sizeof why) != 0 && same(img, n), "an add went ahead over a damaged undo file");
     unlink(u);
+    /* A half made undo file goes, and nothing else happens: the disk was not touched yet. */
+    snprintf(u, sizeof u, "%s.apfs-undo.tmp", disk);
+    fd = open(u, O_RDWR | O_CREAT | O_TRUNC, 0600);
+    if (write(fd, ub, ul / 2) != (ssize_t)(ul / 2)) exit(2);
+    close(fd);
+    CHECK(!hv_apfs_undo_pending(disk) && hv_apfs_recover(disk, why, sizeof why) == 0 && same(img, n) && access(u, F_OK) != 0, "a half made undo file: %s", why);
     free(ub), free(img), drop(&d);
 }
 
