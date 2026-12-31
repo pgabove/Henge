@@ -1,4 +1,1 @@
-ONLY=own
-OWN=500
-UNIT=3
-PAR=5
+MODE=sizes
