@@ -52,7 +52,7 @@ need_root() {
 
 new_log() {
     rm -f "$LOG"
-    : >"$LOG"
+    true >"$LOG" # not ":", which ends sh when the folder isn't there yet
     chmod 644 "$LOG"
 }
 
@@ -426,6 +426,7 @@ look_at_touch() { # the last word in native-touch.sh's log, which it starts anew
     fi
     case "$word" in
     PASS* | UNSURE*) note touch ok "$word" ;;
+    "waiting for"*) note touch wait "$word" ;; # someone was, and logged out
     "") if [ $settled = 0 ]; then note touch bad "no answer"; else note touch wait "working"; fi ;;
     *) note touch bad "$word" ;;
     esac
@@ -582,7 +583,7 @@ at_boot() {
             due=""
             renew
             steps
-            [ -z "$USED" ] || : >"$STATE/used"
+            [ -z "$USED" ] || true >"$STATE/used"
             TOLD="" # this may be another run of the app, which hasn't heard any of it
         elif [ -n "$USED" ]; then
             look_at_touch
@@ -631,7 +632,7 @@ set_up() {
     chmod 644 "$PLIST"
     [ -f "$TOUCH" ] || rm -f "$STATE/touch" # taken out earlier; this command means all of it
     rm -f "$STATE/timezone"
-    logged_in && USED=1 && : >"$STATE/used"
+    logged_in && USED=1 && true >"$STATE/used"
     steps
     if [ "$LOCATION" != off ] && follow 5 && [ "$NEWS" = location ]; then take_location; fi
     if [ "$HOW_touch" = wait ] && [ -n "$USED" ]; then
