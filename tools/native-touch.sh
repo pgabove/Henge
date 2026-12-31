@@ -430,7 +430,7 @@ set_up() {
     need_root
     launchctl bootout system/com.idream.nativetouch 2>/dev/null
     rm -f "$PLIST" "$CRASHES" "$DIR/display-uuid" "$DIR/native-touch.pending" # the last two are from an older version
-    : >"$LOG" 2>/dev/null
+    true >"$LOG" 2>/dev/null # not ":", which ends sh when the folder isn't there
     chmod 666 "$LOG" 2>/dev/null
     say "iDream native touch, setup. macOS $(sw_vers -productVersion). $(csrutil status 2>/dev/null)"
     if ! panel_there; then
@@ -516,10 +516,20 @@ logged_in() {
     pgrep -x Dock >/dev/null
 }
 
+# How it stands, for idream-setup.sh, which has it from the log and tells iDream. It may be waiting for news from there,
+# for minutes: that ends here, and a second time in case it was just about to.
+result() {
+    say "RESULT: $1"
+    for _ in 1 2; do
+        pkill -U 0 -f "${IDREAM#http://}/location.wait=" 2>/dev/null
+        sleep 3
+    done
+}
+
 # For as long as the Mac runs: after each login, and for each new window server, tie the touchscreen to the display.
 at_boot() {
     need_root
-    : >"$LOG" 2>/dev/null
+    true >"$LOG" 2>/dev/null # not ":", which ends sh when the folder isn't there
     chmod 666 "$LOG" 2>/dev/null
     say "iDream native touch, start of the Mac."
     seen="" tied=0 misses=0
@@ -527,16 +537,20 @@ at_boot() {
         # All is well for as long as this window server lives. Looking costs next to nothing.
         if [ -n "$seen" ] && [ $tied = 0 ]; then
             while kill -0 "$seen" 2>/dev/null; do sleep 10; done
+            seen="" # logged out: the login window's own may know the display by another UUID, so fingers go back to iDream
+            result "waiting for someone to log in"
         fi
         crashes="$(cat "$CRASHES" 2>/dev/null)"
         case "$crashes" in "" | *[!0-9]*) crashes=0 ;; esac
         if [ "$crashes" -ge 2 ]; then
-            say "RESULT: OFF. The window server went down soon after, twice. Run the setup command again to retry."
+            result "OFF. The window server went down soon after, twice. Run the setup command again to retry."
             exit 0
         fi
         server="$(window_server)"
         if [ $tied -gt 0 ]; then
-            if [ "$server" != "$seen" ]; then # down within the first minutes: this may be why
+            if [ -z "$server" ]; then
+                : # between two of them, or the Mac is shutting down
+            elif [ "$server" != "$seen" ]; then # down within the first minutes: this may be why
                 kernel_js "$NO_DISPLAY" tag >>"$LOG" 2>&1
                 echo $((crashes + 1)) >"$CRASHES"
                 say "The window server restarted soon after. The tag names no display until the next login."
@@ -554,14 +568,14 @@ at_boot() {
                 seen="$server" misses=0
                 if tie "$uuid"; then
                     tied=30
-                    say "RESULT: $WORD"
+                    result "$WORD"
                 else
-                    say "RESULT: macOS did not take it this time."
+                    result "macOS did not take it this time."
                 fi
             else
                 misses=$((misses + 1))
                 if [ $misses -ge 12 ]; then
-                    say "RESULT: no touchscreen, or no display ID. Trying again at the next login."
+                    result "no touchscreen, or no display ID. Trying again at the next login."
                     seen="$server" misses=0
                 fi
             fi

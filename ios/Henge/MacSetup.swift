@@ -52,8 +52,12 @@ enum MacSetup {
 
         subscript(key: String) -> String? { values[key] }
 
-        /// macOS took the touchscreen for the Mac's own screen since it started.
-        var touchWorks: Bool { values["touch"]?.hasPrefix("PASS") == true }
+        /// macOS took the touchscreen for the Mac's own screen since it started. On a Mac where it is `known` to, it
+        /// needs no more than macOS not saying no (UNSURE: its log had nothing to say, tools/native-touch.sh).
+        func touchWorks(known: Bool) -> Bool {
+            guard let touch = values["touch"] else { return false }
+            return touch.hasPrefix("PASS") || known && touch.hasPrefix("UNSURE")
+        }
 
         /// What to show, in this order.
         var rows: [(name: String, value: String)] {

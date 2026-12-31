@@ -444,6 +444,29 @@ def next_start(m):
     assert m.defaults("byhost:com.apple.locationd")["SimulatedLocationLatitude"] == "22.57000000" and len(m.calls("killall locationd")) == 1
 
 
+def logs_out(m):
+    """native-touch.sh says so when the window server is another one, and the app hears both that and the next login."""
+    switch_on(m)
+    m.login()
+    m.host_up("zone America/Los_Angeles", "location 1 2 3")
+    m.start()
+    m.touch_says("PASS")
+    m.until("done", lambda: m.status().get("setup") == "done")
+    m.touch_says("waiting for someone to log in")
+    m.until("logged out", lambda: m.status()["touch"] == "waiting for someone to log in")
+    m.touch_says("PASS")
+    m.until("back", lambda: m.status()["touch"] == "PASS" and m.status()["setup"] == "done")
+
+
+def no_shared_folder(m):
+    """The first start may come here before macOS has made /Users/Shared. There is no log then, and that is all."""
+    shutil.rmtree(m.path("Users/Shared"))
+    m.host_up("zone America/New_York")
+    m.start()
+    m.until("goes on", lambda: m.status().get("setup") == "waiting for someone to log in")
+    assert m.zone() == "America/New_York"
+
+
 def another_app(m):
     """The app is closed and a newer one opens, while the Mac goes on where it was."""
     new_mac(m)
@@ -563,7 +586,7 @@ def refusals(m):
     assert m.run(["-s"], m.path("app/idream-setup.sh"))[1].rstrip().endswith("Update iDream on the iPad, restart the Mac, and try this again.")
 
 
-CASES = [new_mac, next_start, another_app, no_host, earlier_idream, taken_out, refusals]
+CASES = [new_mac, next_start, logs_out, no_shared_folder, another_app, no_host, earlier_idream, taken_out, refusals]
 
 
 def main():

@@ -85,6 +85,9 @@ final class Installer: NSObject, ObservableObject {
        does not suspend the restore at once; iOS gives about 30 s. */
     private var grace = UIBackgroundTaskIdentifier.invalid
 
+    /// The new Mac from when it is in the list of Macs until nothing writes on its disk any more: it must not start yet.
+    private(set) var finishing: UUID?
+
     var busy: Bool {
         switch phase {
         case .checking, .downloading, .preparing, .installing: return true
@@ -228,7 +231,7 @@ final class Installer: NSObject, ObservableObject {
             MainActor.assumeIsolated { Installer.shared.endGrace() }
         }
         Task {
-            defer { UIApplication.shared.isIdleTimerDisabled = false; endGrace() }
+            defer { UIApplication.shared.isIdleTimerDisabled = false; finishing = nil; endGrace() }
             var made: VirtualMac?
             var mode = Self.activeMode
             var usedExternalFiles = false
@@ -587,6 +590,7 @@ final class Installer: NSObject, ObservableObject {
         try? (mac.osName ?? "").write(to: mac.directory.appendingPathComponent(Machines.installedMarker), atomically: true, encoding: .utf8)
         try? FileManager.default.removeItem(at: mac.directory.appendingPathComponent(Machines.installingMarker))
         Machines.writePortableManifest(for: mac, in: mac.directory)
+        finishing = mac.id
         Machines.shared.add(mac)
         HengeLog.log("install", "\(mac.name): restore finished, added to the Macs")
         let shutdown = try await RestoreImageValidation.finishRestoreShutdown(vmState: henge_vm_state, requestStop: henge_vm_stop, outcome: {
