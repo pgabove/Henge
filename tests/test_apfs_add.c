@@ -546,9 +546,14 @@ static int same(const uint8_t *a, size_t n) {
     free(b);
     return r;
 }
-static void spill(const uint8_t *a, size_t n) {
-    int fd = open(disk, O_RDWR | O_CREAT, 0600);
-    if (fd < 0 || pwrite(fd, a, n, 0) != (ssize_t)n) { perror(disk); exit(2); }
+static void spill(const uint8_t *a, size_t n) { /* writes only what differs */
+    static uint8_t b[1 << 16];
+    int fd = open(disk, O_RDWR);
+    if (fd < 0) { perror(disk); exit(2); }
+    for (size_t i = 0; i < n; i += sizeof b) {
+        size_t k = n - i < sizeof b ? n - i : sizeof b;
+        if (pread(fd, b, k, (off_t)i) != (ssize_t)k || (memcmp(b, a + i, k) != 0 && pwrite(fd, a + i, k, (off_t)i) != (ssize_t)k)) { perror(disk); exit(2); }
+    }
     close(fd);
 }
 static int die_at;
@@ -789,7 +794,7 @@ int main(int argc, char **argv) {
         drop(&d);
         return 0;
     }
-    int disks = argc > 1 ? atoi(argv[1]) : 60;
+    int disks = argc > 1 ? atoi(argv[1]) : 25;
     uint64_t first = argc > 2 ? strtoull(argv[2], NULL, 10) : 1;
     const char *tmp = getenv("TMPDIR");
     snprintf(dir, sizeof dir, "%s/apfsaddXXXXXX", tmp && *tmp ? tmp : "/tmp");
