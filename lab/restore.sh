@@ -17,7 +17,7 @@ IP=${IPSW:-https://updates.cdn-apple.com/2026FallFCS/b4fd2908-58c9-4027-b19b-0a6
 log fetch; curl -fsS --retry 5 -C - -o $W/i.ipsw "$IP" || exit 1; ls -l $W/i.ipsw; log fetched; df -h /tmp | tail -1
 truncate -s ${DISK:-64g} $W/d.img
 python3 -c "import sys; sys.stdout.buffer.write(bytes([0xa5,0xd5,0xb3,0xfe,0x97,0xad,0x1d,0x27,1]+[0]*7+[1]+[0]*7).ljust(33570816,b'\0'))" > $W/aux.bin
-ECID=$(python3 -c "import random; print(random.randrange(1<<40,1<<62))"); RAM=${RAM:-3072}; N=$(sysctl -n hw.ncpu); [ $N -gt 6 ] && N=6
+ECID=$(python3 -c "import random; print(random.randrange(1<<40,1<<62))"); RAM=${RAM:-3072}; BRAM=${BRAM:-4096}; N=$(sysctl -n hw.ncpu); [ $N -gt 6 ] && N=6
 SP=/Library/LaunchDaemons/com.idream.setup.plist; FF=/Library/Preferences/FeatureFlags/Domain/backboardd.plist
 log "restore with $RAM MB, $N CPUs"
 HV_WRITE_CACHE=0 $H --phone --rom $W/rom --disk $W/d.img --aux $W/aux.bin --ecid $ECID --ram $RAM --cpus $N --install $W/i.ipsw > $W/restore.log 2>&1 & P=$!
@@ -37,6 +37,13 @@ echo "=== the copies"; prev=; for s in $W/s??.img; do x=$(python3 lab/vol.py $s 
 A=$W/s10.img; Z=$W/s99.img
 echo "=== first copy: what is on it"; python3 lab/vol.py $A; echo "=== last copy"; python3 lab/vol.py $Z
 for v in A Z; do echo "=== $v before and after"; bash lab/look.sh ${!v} $W/setup.plist $W/ff.plist $v; done
-echo "=== start the first copy, with the files on it"; bash lab/start.sh $W/s10 $W $ECID ${START:-3600} edited $N $RAM
-[ -f $W/edited.ok ] || { echo "=== start the first copy as the restore left it, to compare"; bash lab/start.sh $W/s10 $W $ECID ${START:-3600} plain $N $RAM; }
+cat > $W/f.c <<'C'
+#include <stdio.h>
+#include <stdbool.h>
+extern bool _os_feature_enabled_impl(const char *, const char *);
+int main(int c, char **v) { for (int i = 1; i + 1 < c; i += 2) printf("%s/%s=%d ", v[i], v[i + 1], _os_feature_enabled_impl(v[i], v[i + 1])); puts(""); return 0; }
+C
+clang -mmacosx-version-min=13.0 $W/f.c -o $W/f; $W/f backboardd SupportExternalTouchscreen
+echo "=== start the first copy, with the files on it"; bash lab/start.sh $W/s10 $W $ECID ${START:-3600} edited $N $BRAM
+[ -f $W/edited.ok ] || { echo "=== start the first copy as the restore left it, to compare"; bash lab/start.sh $W/s10 $W $ECID ${START:-3600} plain $N $BRAM; }
 log done; exit 0
