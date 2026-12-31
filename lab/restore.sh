@@ -6,6 +6,7 @@ W=/tmp/w; mkdir -p $W; H=$T/build/hengevm
 log() { echo "[$(date +%T)] $*"; }
 al() { perl -e "alarm shift; exec @ARGV" "$@"; }
 sw_vers | tr '\n' ' '; echo; sysctl hw.ncpu hw.memsize machdep.cpu.brand_string kern.hv_support; df -h /tmp | tail -1
+find . -name "*.sh" -exec chmod +x {} +; sudo rm -rf /Library/Android ~/Library/Android /usr/local/share/dotnet ~/.dotnet 2>/dev/null; df -h /tmp | tail -1
 log build; brew install -q libslirp pkg-config cmake 2>&1 | tail -3
 CF="-std=c11 -Wall -Wextra -O2 -g -DHV_APFS_TEST -Ihost"; mkdir -p build
 clang $CF tools/apfs_add_main.c host/apfs_add.c -o build/apfs_add_fast || exit 1
