@@ -1,1 +1,4 @@
-MODE=real
+ROUNDS=6
+PAR=4
+UNIT=10
+OWN=16
