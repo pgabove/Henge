@@ -144,3 +144,10 @@ for attr in ((),(7,),(8,),(7,8),(0,),(2,),(5,),(6,),(9,),(10,),(0,2,5,6,7,8,9,10
     for who,e in (('nobody',set()),('cfprefsd',CF)):
         for name in ('file-write-data','file-write-create','file-read-data'):
             n,h=run(name,'locationd',e,set(attr)); print('attributes',attr,who,name,'->',n.hex(),lit(struct.unpack_from('<H',n,6)[0]) if n[2:4]==b'\0\x80' else ('refused' if n[1]&1 else 'allowed'),h[-3:])
+print('\n===== preference domains the policy names')
+for name in ('user-preference-write','user-preference-read'):
+    g=reach(op[OPS.index(name)])
+    for x in sorted(g):
+        n=g[x]
+        if n[0]==0 and n[1]==28:
+            a=struct.unpack_from('<H',n,2)[0]; print(name,x,hex(a),lit(a) or show(raw(a,64)))

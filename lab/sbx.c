@@ -9,22 +9,17 @@ struct prof { char *builtin; const unsigned char *data; size_t size; };
 int main(void) {
     void *h = dlopen("/usr/lib/libsandbox.1.dylib", RTLD_NOW); if (!h) { printf("no libsandbox\n"); return 1; }
     struct prof *(*comp)(const char *, void *, char **) = dlsym(h, "sandbox_compile_string"); printf("compiler %s\n", comp ? "found" : "missing");
-    for (unsigned i = 0; i < _dyld_image_count(); i++) {
-        if (!strstr(_dyld_get_image_name(i), "libsandbox.1")) continue;
-        unsigned long n = 0; const char *s = (const char *)getsectiondata((void *)_dyld_get_image_header(i), "__TEXT", "__cstring", &n), *e = s + n;
-        printf("text %lu bytes\n", n);
-        for (; s < e; s += strlen(s) + 1) {
-            size_t l = strlen(s); if (l < 4 || l > 60 || strchr(s, ' ') || strchr(s, '%')) continue;
-            if (strncmp(s, "is-", 3) && !strstr(s, "approval") && !strstr(s, "attribute") && !strstr(s, "platform") && !strstr(s, "csr") && !strstr(s, "sip") && !strstr(s, "tcc")) continue;
-            if (!comp) { puts(s); continue; }
-            const char *forms[] = {"(version 1)(allow default)(deny signal (process-attribute %s))", "(version 1)(allow default)(deny signal (system-attribute %s))"};
-            for (int k = 0; k < 2; k++) {
-                char src[300], *err = NULL; snprintf(src, sizeof src, forms[k], s); struct prof *p = comp(src, NULL, &err);
-                if (!p) { if (k == 1 && strncmp(s, "is-", 3)) printf("  word %s\n", s); continue; }
-                printf("  %s %s:", k ? "system-attribute" : "process-attribute", s);
-                for (size_t q = p->size & 7; q + 8 <= p->size; q += 8) if (p->data[q] == 0 && (p->data[q+1] == 43 || p->data[q+1] == 49 || p->data[q+1] == 42 || p->data[q+1] == 44) && p->data[q+3] == 0 && p->data[q+2] < 40) { printf(" kind %d number %d", p->data[q+1], p->data[q+2]); break; }
-                puts("");
-            }
+    const char *names[] = {"is-plugin","is-installer","is-restricted","is-initproc","is-platform-binary","is-datavault-controller","is-apple-signed-executable","is-nvram-privileged","is-protoboxed","is-sandboxed","is-sandcastle-constrained","is-autoboxed","is-rsr-binary","is-adhoc-signed-binary","is-unsigned-binary","is-catalyst-binary","is-translated-binary","is-system-session-persona","sip-protected","sip-protected-device","sip-protected-filesystem","platform-binary",0};
+    const char *kinds[] = {"process-attribute","system-attribute","file-attribute",0};
+    for (int k = 0; kinds[k]; k++) {
+        struct prof *base = NULL; 
+        for (int i = 0; names[i]; i++) {
+            char src[300], *err = NULL; snprintf(src, sizeof src, "(version 1)(allow default)(deny %s (%s %s))", k == 2 ? "file-write-data" : "signal", kinds[k], names[i]);
+            struct prof *p = comp(src, NULL, &err); if (!p) { if (!i) printf("%s: %s\n", kinds[k], err ? err : "?"); continue; }
+            printf("%s %s: size %zu, tests", kinds[k], names[i], p->size);
+            // nodes are 8 bytes; a test node starts 00 KIND ARG(2) YES(2) NO(2) with small numbers
+            for (size_t q = 8; q + 8 <= p->size; q += 2) { const unsigned char *d = p->data + q; unsigned y = d[4] | d[5] << 8, n = d[6] | d[7] << 8, a = d[2] | d[3] << 8; if (d[0] == 0 && d[1] > 20 && d[1] < 100 && a < 64 && y != n && y < 8 && n < 8) printf(" kind %d number %u;", d[1], a); }
+            puts(""); if (!base) base = p;
         }
     }
     return 0;
