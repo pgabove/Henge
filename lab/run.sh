@@ -56,7 +56,7 @@ i=$(ls /tmp/img/b1-999.img); cp -c $i /tmp/lab/k.img; D=$(hdiutil attach -nomoun
 mkdir -p /tmp/lab/m; mount -t apfs -o nobrowse,owners /dev/${C}s1 /tmp/lab/m; install -o root -g wheel -m 644 setup.plist /tmp/lab/m/Library/LaunchDaemons/com.idream.setup.plist; mkdir -p /tmp/lab/m/Library/Preferences/FeatureFlags/Domain; ditto --hfsCompression ff.plist /tmp/lab/m/Library/Preferences/FeatureFlags/Domain/backboardd.plist; ls -lO /tmp/lab/m/Library/LaunchDaemons/com.idream.setup.plist /tmp/lab/m/Library/Preferences/FeatureFlags/Domain/
 umount /tmp/lab/m; hdiutil detach $D >/dev/null; ./b/apfs_add /tmp/lab/k.img /Library/LaunchDaemons/com.idream.setup.plist=setup.plist; ./b/apfs_add /tmp/lab/k.img /Library/LaunchDaemons/com.idream.setup.plist=ff.plist;  ./b/apfs_add /tmp/lab/k.img /Library/LaunchDaemons/com.idream.setup.plist:0600=setup.plist; ./b/apfs_add /tmp/lab/k.img /Library/Preferences/FeatureFlags/Domain/backboardd.plist=ff.plist; rm -f /tmp/lab/k.img*
 echo "=== every disk: fsck, add, fsck, mount, compare, use, fsck"; date
-ls /tmp/img/*-*.img | while read -r i; do echo "$i"; done | xargs -P ${PAR:-4} -I{} bash -c 'al 700 bash ./one.sh "$1" "$(basename "$1" .img)" mount || echo "SLOW $1 took too long"' _ {} > all.txt; date
+ls /tmp/img/*-*.img | while read -r i; do echo "$i"; done | xargs -P ${PAR:-4} -I{} bash -c 'al 700 bash ./one.sh "$1" "$(basename "$1" .img)" mount || echo "SLOW $1 took too long"' _ {} | tee all.txt; date
 grep -v "^OK" all.txt | head -60; cut -d' ' -f1 all.txt | grep "^OK\|^BAD\|^REF\|^SKIP" | sort | uniq -c
 grep "^OK" all.txt | sed 's/^OK [^ ]* //; s/([0-9]* records, [0-9]* blocks written/(/' | sort | uniq -c | sort -rn | head -40
 grep "^BAD" all.txt | awk '{print $2}' | head -${SEND:-0} | while read -r n; do echo "BEGIN64 $n"; gzip -9 -c "/tmp/img/$n.img" | base64 -b 4000 | head -c 3000000; echo; echo "END64 $n"; done
@@ -64,7 +64,7 @@ fi
 echo "=== disks from our own test's maker, to see what Apple says of them"
 mkdir -p /tmp/own; date; for s in $(seq ${OWN0:-1} $((${OWN0:-1} + ${OWN:-10} - 1))); do ./b/test --make /tmp/own/own-$s.img $s >/dev/null
   [ "$(head -c 520 /tmp/own/own-$s.img | tail -c 8)" = "EFI PART" ] || [ "$(dd if=/tmp/own/own-$s.img bs=4096 skip=1 count=1 2>/dev/null | head -c 8)" = "EFI PART" ] || rm /tmp/own/own-$s.img; done # no partition table: only for our own test
-ls /tmp/own/*.img | xargs -P ${PAR:-4} -I{} bash -c 'n=$(basename "$1" .img); [ $((${n#own-} % 6)) = 0 ] && m=mount; al 700 bash ./one.sh "$1" "$n" $m || echo "SLOW $n took too long"; rm -f "$1"' _ {} > own.txt; date
+ls /tmp/own/*.img | xargs -P ${PAR:-4} -I{} bash -c 'n=$(basename "$1" .img); [ $((${n#own-} % 6)) = 0 ] && m=mount; al 700 bash ./one.sh "$1" "$n" $m || echo "SLOW $n took too long"; rm -f "$1"' _ {} | tee own.txt; date
 grep -v "^OK" own.txt | head -40; cut -d' ' -f1 own.txt | grep "^OK\|^BAD\|^REF\|^SKIP" | sort | uniq -c
 grep "^OK" own.txt | sed 's/^OK [^ ]* //; s/([0-9]* records, [0-9]* blocks written/(/' | sort | uniq -c | sort -rn | head -40
 exit 0
