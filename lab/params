@@ -1,2 +1,2 @@
 MODE=real
-REAL=cirruslabs/macos-goldengate-vanilla
+REAL=cirruslabs/macos-golden-gate-vanilla,cirruslabs/macos-goldengate-base,cirruslabs/macos-golden-gate-base,cirruslabs/macos-27-vanilla,cirruslabs/macos-goldengate-xcode,cirruslabs/macos-tahoe-base

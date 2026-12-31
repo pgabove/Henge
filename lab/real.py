@@ -4,9 +4,15 @@
 import json, os, subprocess, sys, urllib.request, concurrent.futures as cf
 repo, tag, out = sys.argv[1:4]
 def get(u, h={}): return urllib.request.urlopen(urllib.request.Request(u, headers=h), timeout=120)
-tok = json.load(get(f'https://ghcr.io/token?service=ghcr.io&scope=repository:{repo}:pull'))['token']
-A = {'Authorization': 'Bearer ' + tok, 'Accept': 'application/vnd.oci.image.manifest.v1+json'}
-m = json.load(get(f'https://ghcr.io/v2/{repo}/manifests/{tag}', A))
+m = None
+for repo in repo.split(','):
+    try:
+        tok = json.load(get(f'https://ghcr.io/token?service=ghcr.io&scope=repository:{repo}:pull'))['token']
+        A = {'Authorization': 'Bearer ' + tok, 'Accept': 'application/vnd.oci.image.manifest.v1+json'}
+        print(repo, json.load(get(f'https://ghcr.io/v2/{repo}/tags/list', A))['tags'][:40], flush=True)
+        m = json.load(get(f'https://ghcr.io/v2/{repo}/manifests/{tag}', A)); break
+    except Exception as e: print(repo, e, flush=True)
+if not m: raise SystemExit('none of these can be had')
 off, jobs = 0, []
 for l in m['layers']:
     if not l['mediaType'].endswith('disk.v2'): print('other layer', l['mediaType'], l['size']); continue
