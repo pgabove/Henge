@@ -843,6 +843,46 @@ static void test_noise(int rounds, uint64_t first) {
     printf("%d disks with noise: %d refused\n", rounds, refused);
 }
 
+/* What a cut short add leaves, on a disk made from this seed; the disk as it was before. */
+static uint8_t *cut_short(D *d, uint64_t seed, int step, size_t *n) {
+    char why[300];
+    make(d, disk, seed);
+    int count = wanted();
+    uint8_t *before = slurp(disk, n);
+    pid_t p = fork();
+    if (!p) { die_at = step, hv_apfs_test_step = die; _exit(hv_apfs_add(disk, want, count, why, sizeof why) ? 1 : 0); }
+    waitpid(p, NULL, 0);
+    CHECK(hv_apfs_undo_pending(disk) && !same(before, *n), "nothing was cut short at step %d", step);
+    return before;
+}
+
+static void test_undo_later(void) {
+    /* The disk was made bigger before the Mac's first start: the half done change is taken back all the same. */
+    D d;
+    char why[300];
+    size_t n;
+    uint8_t *before = cut_short(&d, 1234, 6, &n);
+    if (truncate(disk, (off_t)n * 2) != 0) exit(2);
+    CHECK(hv_apfs_recover(disk, why, sizeof why) == 0 && !hv_apfs_undo_pending(disk), "a bigger disk was not put back: %s", why);
+    if (truncate(disk, (off_t)n) != 0) exit(2);
+    CHECK(same(before, n), "a bigger disk was not put back");
+    free(before), drop(&d);
+    /* The Mac has run since (there is a newer checkpoint): what it wrote stays, down to the last byte. */
+    before = cut_short(&d, 1234, 6, &n);
+    uint8_t *img = slurp(disk, &n), *c = img + d.base, *sb = NULL, *other = NULL;
+    for (int i = 1; i < 9; i++) {
+        uint8_t *b = c + i * BS;
+        if (g32(b + 32) == 0x4253584e && (!sb || g64(b + 16) > g64(sb + 16))) sb = b;
+    }
+    for (int i = 1; i < 9; i++) if (c + i * BS != sb && g32(c + i * BS + 24) != 0x4000000c) other = c + i * BS;
+    if (!sb || !other) exit(2);
+    memcpy(other, sb, BS);
+    p64(other + 16, g64(sb + 16) + 1), p64(other + 96, g64(sb + 96) + 1), reseal(other);
+    spill(img, n);
+    CHECK(hv_apfs_recover(disk, why, sizeof why) == 0 && same(img, n) && !hv_apfs_undo_pending(disk), "a Mac that has run since was rolled back: %s", why);
+    free(before), free(img), drop(&d);
+}
+
 static void test_undo_guard(void) {
     /* An undo file that belongs to an older state of the disk, or to another disk, must not be used. */
     D d;
@@ -889,6 +929,7 @@ int main(int argc, char **argv) {
     test_many(disks / 4 + 1, first + 500);
     test_refusals();
     test_full_chunk();
+    test_undo_later();
     test_undo_guard();
     test_noise(disks * 2, first);
     unlink(disk);
