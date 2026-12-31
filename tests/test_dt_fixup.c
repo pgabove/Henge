@@ -276,6 +276,45 @@ static void test_adt(void) {
     (void)again;
 }
 
+/* A tree that grew is longer than boot_args says, and its new length goes there too: a 32-bit field at +104,
+   right before the command line at +108. Written as 64 bits it cleared the first four characters, and with them
+   the whole line (what nvram boot-args holds, say). */
+static void test_grown_tree_keeps_the_command_line(void) {
+    const uint64_t size = 2 << 20, base = 0x70000000ull, ba = 0x1000, tree = 0x20000;
+    uint8_t *ram = calloc(1, size);
+    CHECK(ram != NULL);
+    if (!ram) return;
+    apos = 0;
+    memset(adt, 0, sizeof adt);
+    a_u32(1); /* root: one property, one child */
+    a_u32(1);
+    a_prop("model", "VirtualMac2,1\0", 14);
+    a_u32(1);
+    a_u32(0);
+    a_prop("product-name", "Mac\0", 4); /* too short for the name: it has to grow */
+    const uint32_t len = apos;
+    memcpy(ram + tree, adt, len);
+    uint64_t q[14] = {0};
+    q[0] = 2 | 2 << 16;               /* revision, version */
+    q[1] = 0xfffffe0007004000ull;     /* virtBase, physBase, memSize */
+    q[2] = base;
+    q[3] = size;
+    q[12] = q[1] + tree;              /* DeviceTreeP, deviceTreeLength */
+    q[13] = len;
+    memcpy(ram + ba, q, sizeof q);
+    memcpy(ram + ba + 108, "debug=0x100", 12);
+    CHECK(hv_dt_fixup_start(ram, size, base, "iPhone 17 Pro", NULL) == 1);
+    hv_dt_fixup_poll(); /* finds the tree by boot_args; the name grows */
+    hv_dt_fixup_poll(); /* and its new length is published */
+    uint32_t published;
+    memcpy(&published, ram + ba + 104, 4);
+    CHECK(published == len + 12); /* 14 bytes in the place of 4, both padded to 4 */
+    CHECK(memmem(ram + tree, published, "iPhone 17 Pro", 14));
+    CHECK(strncmp((const char *)ram + ba + 108, "debug=0x100", 11) == 0);
+    hv_dt_fixup_stop();
+    free(ram);
+}
+
 /* The rest of the identity (devices/platform.c) in the tree's own properties: a string where the
    firmware put a printable string, sixteen bytes where it put system-id, and nothing anywhere
    else -- a binary property of another size keeps its bytes, and a tree without them is untouched
@@ -620,6 +659,7 @@ int main(void) {
     test_string_fallback();
     test_string_tree();
     test_adt();
+    test_grown_tree_keeps_the_command_line();
     test_adt_by_string();
     test_adt_chosen_over_profile();
     test_stop_waits_for_the_scan_thread();

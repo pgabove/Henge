@@ -587,9 +587,11 @@ static int patch_final(void) {
         int ch = adt_patch(ram + final_off, bound, bound, &span);
         if (ch < 0) return 0;
         /* A grown tree is longer than the length boot_args published: publish
-           the new length there too, or the kernel copies a tree missing its tail. */
+           the new length there too, or the kernel copies a tree missing its tail.
+           The field is 32 bits wide: the command line starts right after it. */
         if (span > final_pub_len && have_final_len_off) {
-            memcpy(ram + final_len_off, &span, 8);
+            uint32_t span32 = (uint32_t)span;
+            memcpy(ram + final_len_off, &span32, sizeof span32);
             final_pub_len = span;
         }
         if (span > final_len) final_len = span;
