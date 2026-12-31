@@ -7,6 +7,8 @@ al() { perl -e "alarm shift; exec @ARGV" "$@"; }
 log() { echo "[$(date +%T)] $*"; }
 fail() { echo "$*"; exit 1; }
 clang -std=c11 -Wall -Wextra -Werror -O2 -g -DHV_APFS_TEST -I../host ../tools/apfs_add_main.c ../host/apfs_add.c -o b/apfs_add || exit 1
+(cd .. && xcrun --sdk iphoneos clang -arch arm64 -miphoneos-version-min=17.0 -isysroot $(xcrun --sdk iphoneos --show-sdk-path) -std=c11 -Wall -Wextra -Werror -O2 -mcpu=apple-m1 -g -Icore -Ihost -Idevices -c host/apfs_add.c -o /tmp/ios.o && echo "builds for iOS: $(file /tmp/ios.o)"
+  make build/apfs_add test-apfs-add 2>&1 | tail -6; make -n ios-lib 2>/dev/null | grep -c "host/apfs_add" )
 mdutil -a -i off >/dev/null 2>&1
 I=/tmp/real.img; T=/tmp/try.img; SP=/Library/LaunchDaemons/com.idream.setup.plist; FF=/Library/Preferences/FeatureFlags/Domain/backboardd.plist
 log fetch; al 1500 python3 real.py ${REAL:-cirruslabs/macos-tahoe-vanilla} ${TAG:-latest} $I || exit 1

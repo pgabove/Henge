@@ -171,6 +171,15 @@ $(B)/test_platform: tests/test_platform.c devices/platform.c devices/platform.h 
 TESTS += $(B)/test_cfg_recovery
 $(B)/test_cfg_recovery: tests/test_cfg_recovery.c devices/cfg.c devices/cfg.h devices/serial.c devices/serial.h core/machine.h | $(B)
 	$(CC) $(CFLAGS) tests/test_cfg_recovery.c devices/cfg.c devices/serial.c -o $@
+# Files put on a new Mac's Data volume from outside (host/apfs_add.c), and the same from the command line for the lab.
+TESTS += $(B)/test_apfs_add
+$(B)/test_apfs_add: tests/test_apfs_add.c host/apfs_add.c host/apfs_add.h | $(B)
+	$(CC) $(CFLAGS) -DHV_APFS_TEST tests/test_apfs_add.c host/apfs_add.c -o $@
+$(B)/apfs_add: tools/apfs_add_main.c host/apfs_add.c host/apfs_add.h | $(B)
+	$(CC) $(CFLAGS) tools/apfs_add_main.c host/apfs_add.c -o $@
+test-apfs-add: $(B)/test_apfs_add
+	$(B)/test_apfs_add
+.PHONY: test-apfs-add
 $(B)/test_%: tests/test_%.c tests/%_programs.S tests/harness.S tests/harness.h $(ENGINE)
 	$(CC) $(CFLAGS) -Itests tests/test_$*.c tests/$*_programs.S tests/harness.S $(ENGINE) -o $@
 
@@ -202,7 +211,7 @@ HUSK ?= $(if $(wildcard ../Husk/build/ios-arm64/sysroot/include/slirp/libslirp.h
 IOS_DEPS ?= $(if $(wildcard ios/deps/include/slirp/libslirp.h),ios/deps,$(HUSK)/build/ios-arm64/sysroot)
 IOS_CFLAGS = -std=c11 -Wall -Wextra -O2 -mcpu=apple-m1 -g -Icore -Ihost -Idevices -I"$(IOS_DEPS)/include/slirp"
 IB = build/ios
-IOS_SRC = $(wildcard core/*.c) host/prof_ios.c host/jit_region.c host/disk.c host/vm.c host/legacy_vmm.c host/legacy_vmm_policy.c host/snapshot.c host/dt_fixup.c host/net_slirp.c host/dns_proxy.c host/share.c host/audio_mac.c host/hvsparse.c host/usb_host.c \
+IOS_SRC = $(wildcard core/*.c) host/prof_ios.c host/jit_region.c host/disk.c host/vm.c host/legacy_vmm.c host/legacy_vmm_policy.c host/snapshot.c host/dt_fixup.c host/net_slirp.c host/dns_proxy.c host/share.c host/audio_mac.c host/hvsparse.c host/usb_host.c host/apfs_add.c \
           $(filter-out devices/pvg_mac.m,$(wildcard devices/*.c))
 IOS_OBJ = $(patsubst %.c,$(IB)/%.o,$(IOS_SRC)) $(IB)/host/enter.o $(IB)/devices/pvg_metal.o
 
