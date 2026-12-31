@@ -406,7 +406,14 @@ static void make(D *d, const char *path, uint64_t seed) {
         p64(h + 40, 34), p64(h + 48, d->size / ss - 34), h[56] = 9, p64(h + 72, 2), p32(h + 80, 128), p32(h + 84, 128);
         p32(h + 88, ~crc(0xedb88320u, tab, 128 * 128));
         p32(h + 16, ~crc(0xedb88320u, h, 92));
-        if (pwrite(fd, g, d->base, 0) != (ssize_t)d->base) exit(2);
+        /* What macOS also wants to see: a protective MBR, and a second copy at the end. */
+        uint32_t tn = (128 * 128 + ss - 1) / ss;
+        uint64_t last = d->size / ss - 1;
+        g[446 + 4] = 0xee, p32(g + 446 + 8, 1), p32(g + 446 + 12, last > 0xffffffffu ? 0xffffffffu : (uint32_t)last), g[510] = 0x55, g[511] = 0xaa;
+        if (pwrite(fd, g, d->base, 0) != (ssize_t)d->base || pwrite(fd, tab, 128 * 128, (off_t)((last - tn) * ss)) != 128 * 128) exit(2);
+        p64(h + 24, last), p64(h + 32, 1), p64(h + 72, last - tn), p32(h + 16, 0);
+        p32(h + 16, ~crc(0xedb88320u, h, 92));
+        if (pwrite(fd, h, ss, (off_t)(last * ss)) != (ssize_t)ss) exit(2);
         free(g);
     }
     for (uint64_t i = 0; i < d->blocks; i++) { /* sparse, as the app's disks are */
@@ -481,7 +488,7 @@ static void verify(D *d, const char *path, const HvApfsFile *f, int count, uint6
     uint8_t *v = c + look(c, g64(c + g64(sb + 160) * BS + 48), g64(sb + 184)) * BS;
     uint64_t map = g64(c + g64(v + 128) * BS + 48);
     CHECK(g64(v) == sum(v) && g64(v + 8) == 1026, "volume, seed %llu", (unsigned long long)seed);
-    R *r = calloc((size_t)d->nr + 400, sizeof *r);
+    R *r = calloc((size_t)d->nr + 40 + 5 * (size_t)count + 100, sizeof *r);
     int got = 0, nodes = 0, extra = 0, j = 0;
     collect(c, map, g64(v + 136), -1, r, &got, &nodes);
     const uint8_t *foot = c + look(c, map, g64(v + 136)) * BS + BS - 40;
@@ -509,7 +516,7 @@ static void verify(D *d, const char *path, const HvApfsFile *f, int count, uint6
         } else extra++;
     }
     CHECK(j == d->nr && files == g64(v + 0xb8) && dirs == g64(v + 0xc0), "old records or totals, seed %llu", (unsigned long long)seed);
-    CHECK(count == 0 || extra >= 3, "new records, seed %llu", (unsigned long long)seed);
+    CHECK(extra >= 2 * count, "new records, seed %llu", (unsigned long long)seed);
     for (int i = 0; i < count; i++) { /* by name, from the root */
         uint64_t id = 2;
         char p[600], *s = NULL;
@@ -638,7 +645,74 @@ static void test_random(int disks, uint64_t first) {
     printf("%d random disks: %d new tree nodes, %d new map nodes, %d interrupted writes taken back\n", disks, splits, maps, steps);
 }
 
+/* Many files in new and old folders, several times over on the same disk, so that its tree keeps growing. */
+static void test_many(int disks, uint64_t first) {
+    static const char *folder[] = {"/Library/LaunchDaemons", "/library/preferences", "/usr/local/bin", "/a/b/c/d/e/f/g", "/Library/a folder/with a name that is quite a bit longer than most"};
+    static uint8_t data[HV_APFS_FILES_MAX * 4][HV_APFS_FILE_MAX];
+    static char path[HV_APFS_FILES_MAX * 4][400];
+    static HvApfsFile f[HV_APFS_FILES_MAX * 4];
+    int files = 0, splits = 0, maps = 0;
+    for (int s = 0; s < disks; s++) {
+        D d;
+        char why[300];
+        make(&d, disk, first + (uint64_t)s);
+        int n = 0;
+        for (int round = 0; round < 4; round++) {
+            int add = 1 + (int)rnd(HV_APFS_FILES_MAX);
+            for (int i = n; i < n + add; i++) {
+                char name[200];
+                random_name(name);
+                const char *in = folder[rnd(5)];
+                if (!d.fold && in[1] == 'l') in = folder[0];
+                snprintf(path[i], sizeof path[i], "%s/x%s", in, name);
+                uint32_t len = rnd(5) ? rnd(rnd(3) ? 600 : HV_APFS_FILE_MAX + 1) : 0;
+                for (uint32_t j = 0; j < len; j++) data[i][j] = (uint8_t)rnd(256);
+                f[i] = (HvApfsFile){path[i], data[i], len, rnd(2) ? 0644 : 0755};
+            }
+            CHECK(hv_apfs_add(disk, f + n, add, why, sizeof why) == 0, "many, seed %llu: %s", (unsigned long long)(first + (uint64_t)s), why);
+            splits += hv_apfs_stats.fs_nodes, maps += hv_apfs_stats.map_nodes;
+            n += add;
+            verify(&d, disk, f, n, first + (uint64_t)s);
+        }
+        files += n;
+        drop(&d);
+    }
+    printf("%d disks, %d files: %d new tree nodes, %d new map nodes\n", disks, files, splits, maps);
+}
+
 static void reseal(uint8_t *b) { p64(b, sum(b)); }
+
+/* The first 128 MB have no free block: a new node has to go into the next part of the disk. Where that part
+   was never used either (no bitmap yet), the add is refused. */
+static void test_full_chunk(void) {
+    for (int t = 0; t < 2; t++) {
+        D d;
+        char why[300] = "";
+        size_t n;
+        uint64_t seed = 9000;
+        do seed++, make(&d, disk, seed); while ((d.blocks < 33000 || d.nr < 1000) && (drop(&d), 1));
+        uint8_t *img = slurp(disk, &n), *c = img + d.base, *cib = c + 78 * BS, *sm = NULL;
+        for (int i = 9; i < 61; i++) if (g32(c + i * BS + 24) == 0x80000005) sm = c + i * BS;
+        p64(sm + 72, g64(sm + 72) - g32(cib + 60)), reseal(sm);
+        memset(c + 77 * BS, 0xff, BS), p32(cib + 60, 0);
+        if (t == 0) p64(cib + 96, 79); /* an empty bitmap for the second part */
+        reseal(cib);
+        spill(img, n);
+        wanted();
+        want[0].len = want[1].len = HV_APFS_FILE_MAX; /* no leaf has room for both of these */
+        int r = hv_apfs_add(disk, want, 2, why, sizeof why);
+        CHECK((r != 0) == t, "full first part, %d: %s", t, why);
+        if (t) CHECK(same(img, n), "full disk changed");
+        else {
+            size_t m;
+            uint8_t *a = slurp(disk, &m), *bm = a + d.base + 79 * BS;
+            CHECK((bm[0] & 1) && hv_apfs_stats.fs_nodes > 0, "no block from the second part");
+            free(a);
+            verify(&d, disk, want, 2, seed);
+        }
+        free(img), drop(&d);
+    }
+}
 /* Each of these has to be refused with the disk left alone. */
 static void test_refusals(void) {
     static const char *what[] = {"encrypted", "snapshot", "unknown feature", "unknown container feature", "fusion", "wrong sum in the root", "wrong sum in the volume",
@@ -801,7 +875,9 @@ int main(int argc, char **argv) {
     if (!mkdtemp(dir)) { perror(dir); return 2; }
     snprintf(disk, sizeof disk, "%s/disk.img", dir);
     test_random(disks, first);
+    test_many(disks / 4 + 1, first + 500);
     test_refusals();
+    test_full_chunk();
     test_undo_guard();
     test_noise(disks * 2, first);
     unlink(disk);
