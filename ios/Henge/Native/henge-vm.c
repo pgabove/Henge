@@ -464,9 +464,8 @@ int henge_disk_add_setup(const char *disk, char *why, size_t why_len) {
     return rc == 0 ? 0 : -1;
 }
 int henge_disk_recover_setup(const char *disk, char *why, size_t why_len) {
-    if (!hv_apfs_undo_pending(disk)) return 0;
-    int rc = hv_apfs_recover(disk, why, why_len);
-    fprintf(stderr, "henge: an interrupted change of the disk %s%s\n", rc == 0 ? "was taken back" : "could not be taken back: ", rc == 0 ? "" : why);
+    int pending = hv_apfs_undo_pending(disk), rc = hv_apfs_recover(disk, why, why_len); /* also removes a half made undo file */
+    if (pending || rc != 0) fprintf(stderr, "henge: an interrupted change of the disk %s%s\n", rc == 0 ? "was taken back" : "could not be taken back: ", rc == 0 ? "" : why);
     return rc == 0 ? 0 : -1;
 }
 void henge_vm_set_mdns_handler(henge_mdns_tx_cb cb) {
