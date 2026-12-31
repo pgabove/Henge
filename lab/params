@@ -1,3 +1,6 @@
-MODE=real
-REAL=cirruslabs/macos-golden-gate-vanilla
-TAG=27.0
+ROUNDS=6
+PAR=4
+UNIT=30
+OWN=60
+OWN0=30001
+BASETIME=900
