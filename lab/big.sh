@@ -1,0 +1,9 @@
+#!/bin/bash
+# Lab: disks of every size the app offers, empty but for a few files, laid out like the restore's (three partitions, five volumes).
+cd "$(dirname "$0")/.."; exec 2>&1; [ "$(id -u)" = 0 ] || exec sudo bash "$PWD/lab/big.sh"; sw_vers | tr '\n' ' '; echo; W=/tmp/bg; mkdir -p $W/m
+clang -std=c11 -O2 -DHV_APFS_TEST -Ihost tools/apfs_add_main.c host/apfs_add.c -o $W/add || exit 1
+for g in 64 100 128 200 256 400 512; do I=$W/d.img; rm -f $I; truncate -s ${g}g $I; K=$(hdiutil attach -nomount -imagekey diskimage-class=CRawDiskImage $I 2>/dev/null | awk '{print $1; exit}'); 
+  diskutil partitionDisk $K GPT APFS One 500m APFS Data R >/dev/null; sleep 1; C=$(diskutil list $K | awk '/Apple_APFS/{for(i=1;i<=NF;i++)if($i=="Container")print $(i+1)}' | tail -1); for r in "Preboot B" "VM V" "Update E"; do set -- $r; diskutil apfs addVolume $C APFS $1 -role $2 -nomount >/dev/null; done
+  V=${C}s1; diskutil apfs chrole $V D >/dev/null; diskutil unmount $V >/dev/null; mount -t apfs -o nobrowse,owners /dev/$V $W/m; mkdir -p $W/m/Library/LaunchDaemons $W/m/Library/Preferences; cp -R /usr/share/man/man1 $W/m/Library/ 2>/dev/null; umount $W/m; hdiutil detach $K >/dev/null 2>&1 || hdiutil detach -force $K >/dev/null
+  echo "$g GB: $( (time $W/add $I /Library/LaunchDaemons/a.plist=lab/setup.plist /Library/Preferences/FeatureFlags/Domain/b.plist=lab/ff.plist) 2>&1 | grep -v '^user\|^sys\|^$' | tr '\n' ' ')"
+  K=$(hdiutil attach -nomount -imagekey diskimage-class=CRawDiskImage $I 2>/dev/null | awk '{print $1; exit}'); sleep 1; C=$(diskutil list $K | awk '/Apple_APFS/{for(i=1;i<=NF;i++)if($i=="Container")print $(i+1)}' | tail -1); fsck_apfs -n /dev/r$C >$W/f 2>&1; echo "   fsck rc $?"; grep -i "error\|warning" $W/f | head -3; mount -t apfs -o nobrowse,owners /dev/${C}s1 $W/m && cmp $W/m/Library/LaunchDaemons/a.plist lab/setup.plist && echo "   contents right"; umount $W/m; hdiutil detach $K >/dev/null 2>&1 || hdiutil detach -force $K >/dev/null; done; exit 0
