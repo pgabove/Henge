@@ -18,7 +18,7 @@ SEEDDIR=/System/Library/Templates/Data; ls -d $SEEDDIR && du -sh $SEEDDIR | cut 
 base() { # name size sector kind seed : a disk with three containers, the middle one holding Data; then copies along its history
   local n=$1 I=/tmp/img/$1.img D C V M s=$5 k=0
   truncate -s "$2" "$I"
-  D=$(hdiutil attach -nomount -imagekey diskimage-class=CRawDiskImage -blocksize "$3" "$I" 2>/dev/null | head -1 | awk '{print $1}')
+  D=$(hdiutil attach -nomount -imagekey diskimage-class=CRawDiskImage -blocksize "$3" "$I" 2>/dev/null | awk '{print $1; exit}')
   [ -n "$D" ] || { echo "base $n: no attach at $3"; return; }
   diskutil partitionDisk "$D" GPT APFS First 30m APFS Data "$6" APFS Last R >/dev/null || { echo "base $n: no partitions"; return; }
   C=$(diskutil list "$D" | awk '/Apple_APFS/{for(i=1;i<=NF;i++)if($i=="Container")print $(i+1)}' | sed -n 2p); V=${C}s1
@@ -28,7 +28,7 @@ base() { # name size sector kind seed : a disk with three containers, the middle
   [ "$4" = sens ] && { diskutil apfs deleteVolume "$V" >/dev/null; diskutil apfs addVolume "$C" "Case-sensitive APFS" Data >/dev/null; V=${C}s1; [ -e /dev/$V ] || V=${C}s2; }
   diskutil apfs chrole "$V" D >/dev/null; diskutil unmount "$V" >/dev/null
   M=/tmp/img/m-$n; mkdir -p "$M"; mount -t apfs -o nobrowse,owners "/dev/$V" "$M" || { echo "base $n: no mount"; return; }
-  seedtree() { (cd "$SEEDDIR" && find . -type f -size +200k -prune -o -print0 | cpio -pdmu0 "$M" 2>/dev/null); log "$n: seeded, $(df -h "$M" | tail -1 | awk '{print $3}')"; }
+  seedtree() { log "$n: $(al 200 python3 seed.py "$SEEDDIR" "$M" 2>&1 | tail -1), $(df -h "$M" | tail -1 | awk '{print $3}')"; }
   shot() { sync; k=$((k+1)); cp -c "$I" "/tmp/img/$n-$(printf %03d $k).img"; }
   case "$4" in
     empty) shot;;
@@ -49,11 +49,15 @@ I=$(ls /tmp/img/b*-005.img /tmp/img/b*-999.img | head -4); for i in $I; do for n
   cp -c "$i" /tmp/lab/k.img; APFS_DIE_AT=$n ./b/apfs_add /tmp/lab/k.img /Library/LaunchDaemons/com.idream.setup.plist=setup.plist /Library/Preferences/FeatureFlags/Domain/backboardd.plist=ff.plist >/dev/null; r=$?
   [ $r = 0 ] && { echo "$(basename $i): complete after $n steps"; break; }; [ $r = 9 ] || echo "BAD kill rc $r"
   ./b/apfs_add -r /tmp/lab/k.img >/dev/null || echo "BAD recover"; cmp "$i" /tmp/lab/k.img || echo "BAD: not the same after step $n"; done; done; rm -f /tmp/lab/k.img*
+echo "=== a file that is there already, written by macOS"
+i=$(ls /tmp/img/b1-999.img); cp -c $i /tmp/lab/k.img; D=$(hdiutil attach -nomount -imagekey diskimage-class=CRawDiskImage /tmp/lab/k.img 2>/dev/null | awk '/GUID_part/{print $1}'); C=$(diskutil list $D | awk '/Apple_APFS/{for(i=1;i<=NF;i++)if($i=="Container")print $(i+1)}' | sed -n 2p)
+mkdir -p /tmp/lab/m; mount -t apfs -o nobrowse,owners /dev/${C}s1 /tmp/lab/m; install -o root -g wheel -m 644 setup.plist /tmp/lab/m/Library/LaunchDaemons/com.idream.setup.plist; mkdir -p /tmp/lab/m/Library/Preferences/FeatureFlags/Domain; ditto --hfsCompression ff.plist /tmp/lab/m/Library/Preferences/FeatureFlags/Domain/backboardd.plist; ls -lO /tmp/lab/m/Library/LaunchDaemons/com.idream.setup.plist /tmp/lab/m/Library/Preferences/FeatureFlags/Domain/
+umount /tmp/lab/m; hdiutil detach $D >/dev/null; ./b/apfs_add /tmp/lab/k.img /Library/LaunchDaemons/com.idream.setup.plist=setup.plist; ./b/apfs_add /tmp/lab/k.img /Library/LaunchDaemons/com.idream.setup.plist=ff.plist;  ./b/apfs_add /tmp/lab/k.img /Library/LaunchDaemons/com.idream.setup.plist:0600=setup.plist; ./b/apfs_add /tmp/lab/k.img /Library/Preferences/FeatureFlags/Domain/backboardd.plist=ff.plist; rm -f /tmp/lab/k.img*
 echo "=== every disk: fsck, add, fsck, mount, compare, use, fsck"; date
 ls /tmp/img/*-*.img | while read -r i; do echo "$i"; done | xargs -P ${PAR:-4} -I{} bash -c 'al 240 bash ./one.sh "$1" "$(basename "$1" .img)" mount || echo "BAD $1 took too long"' _ {} > all.txt; date
 grep -v "^OK" all.txt | head -60; cut -d' ' -f1 all.txt | grep "^OK\|^BAD\|^REF\|^SKIP" | sort | uniq -c
 grep "^OK" all.txt | sed 's/^OK [^ ]* //; s/([0-9]* records, [0-9]* blocks written/(/' | sort | uniq -c | sort -rn | head -40
-grep "BAD" all.txt | awk '{print $2}' | head -2 | while read -r n; do echo "BEGIN64 $n"; gzip -9 -c "/tmp/img/$n.img" | base64 -b 4000 | head -c 3000000; echo; echo "END64 $n"; done
+grep "^BAD" all.txt | awk '{print $2}' | head -${SEND:-0} | while read -r n; do echo "BEGIN64 $n"; gzip -9 -c "/tmp/img/$n.img" | base64 -b 4000 | head -c 3000000; echo; echo "END64 $n"; done
 echo "=== disks from our own test's maker, to see what Apple says of them"
 mkdir -p /tmp/own; for s in $(seq 1 ${OWN:-10}); do ./b/test --make /tmp/own/own-$s.img $s >/dev/null; done
 ls /tmp/own/*.img | xargs -P 3 -I{} bash -c 'al 240 bash ./one.sh "$1" "$(basename "$1" .img)" mount' _ {} | sort | uniq -c | sort -rn | head -60

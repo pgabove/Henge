@@ -1,5 +1,5 @@
 b1 700m 512 plain 1 500m
-b2 700m 512 template 2 500m
+b2 1500m 512 template 2 1300m
 b3 500m 512 nodirs 3 300m
 b4 500m 512 sens 4 300m
 b5 200m 512 empty 5 100m

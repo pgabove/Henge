@@ -10,7 +10,7 @@ mdutil -a -i off >/dev/null 2>&1
 I=/tmp/real.img; T=/tmp/try.img; SP=/Library/LaunchDaemons/com.idream.setup.plist; FF=/Library/Preferences/FeatureFlags/Domain/backboardd.plist
 log fetch; al 1500 python3 real.py ${REAL:-cirruslabs/macos-tahoe-vanilla} ${TAG:-latest} $I || exit 1
 log fetched; ls -ls $I; df -h /tmp | tail -1
-at() { D=$(hdiutil attach -nomount -imagekey diskimage-class=CRawDiskImage "$1" | head -1 | awk '{print $1}'); sleep 3; C=""; for P in $(diskutil list "$D" | awk '/Apple_APFS /{for(i=1;i<=NF;i++)if($i=="Container")print $(i+1)}'); do
+at() { D=$(hdiutil attach -nomount -imagekey diskimage-class=CRawDiskImage "$1" | awk '/GUID_partition_scheme/{print $1}'); sleep 3; C=""; for P in $(diskutil list "$D" | awk '/Apple_APFS Container/{for(i=1;i<=NF;i++)if($i=="Container")print $(i+1)}'); do
   X=$(diskutil apfs list "$P" | sed -n 's/.*APFS Volume Disk (Role): *\([a-z0-9]*\) *(Data).*/\1/p' | head -1); [ -n "$X" ] && C=$P V=$X; done; echo "$D: container $C, Data $V"; }
 de() { for i in 1 2 3 4 5 6; do hdiutil detach "$D" >/dev/null 2>&1 && return; sleep 1; done; hdiutil detach -force "$D"; }
 echo "=== would it work?"; time ./b/apfs_add -n $I $SP=setup.plist $FF=ff.plist
