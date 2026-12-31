@@ -59,7 +59,6 @@ enum { REC_INODE = 3, REC_XATTR = 4, REC_SIBLING = 5, REC_FEXT = 8, REC_DREC = 9
 #define BSD_DATALESS 0x40000000u
 #define DT_DIR_ 4
 #define DT_REG_ 8
-#define DT_LNK_ 10
 
 #define DECMPFS "com.apple.decmpfs"
 #define DECMPFS_MAGIC 0x636d7066u

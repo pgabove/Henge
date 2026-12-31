@@ -406,7 +406,14 @@ static void make(D *d, const char *path, uint64_t seed) {
         p64(h + 40, 34), p64(h + 48, d->size / ss - 34), h[56] = 9, p64(h + 72, 2), p32(h + 80, 128), p32(h + 84, 128);
         p32(h + 88, ~crc(0xedb88320u, tab, 128 * 128));
         p32(h + 16, ~crc(0xedb88320u, h, 92));
-        if (pwrite(fd, g, d->base, 0) != (ssize_t)d->base) exit(2);
+        /* What macOS also wants to see: a protective MBR, and a second copy at the end. */
+        uint32_t tn = (128 * 128 + ss - 1) / ss;
+        uint64_t last = d->size / ss - 1;
+        g[446 + 4] = 0xee, p32(g + 446 + 8, 1), p32(g + 446 + 12, last > 0xffffffffu ? 0xffffffffu : (uint32_t)last), g[510] = 0x55, g[511] = 0xaa;
+        if (pwrite(fd, g, d->base, 0) != (ssize_t)d->base || pwrite(fd, tab, 128 * 128, (off_t)((last - tn) * ss)) != 128 * 128) exit(2);
+        p64(h + 24, last), p64(h + 32, 1), p64(h + 72, last - tn), p32(h + 16, 0);
+        p32(h + 16, ~crc(0xedb88320u, h, 92));
+        if (pwrite(fd, h, ss, (off_t)(last * ss)) != (ssize_t)ss) exit(2);
         free(g);
     }
     for (uint64_t i = 0; i < d->blocks; i++) { /* sparse, as the app's disks are */
