@@ -23,6 +23,9 @@ NAMES = ("stat pgrep launchctl defaults systemsetup notifyutil PlistBuddy sysctl
          "date csrutil dscl").split()
 
 
+TCC = "Library/Application Support/com.apple.TCC/TCC.db"  # there: whoever asks has Full Disk Access
+
+
 # ---- the stand-ins: this file under another name ----
 
 def stand_in(name, args):
@@ -93,9 +96,11 @@ def stand_in(name, args):
         if args[0] == "-currentHost":
             args = ["byhost:" + a if i == 1 else a for i, a in enumerate(args[1:])]
         verb, domain, key = args[0], args[1], args[2] if len(args) > 2 else None
-        if verb != "read" and domain == "byhost:com.apple.locationd" and os.environ.get("FAKE_SESSION") != "205":
-            sys.stderr.write("Could not write domain com.apple.locationd; exiting\n")  # as without Full Disk Access
-            return 1
+        if verb != "read" and domain == "byhost:com.apple.locationd":
+            in_session, access = os.environ.get("FAKE_SESSION") == "205", os.path.exists(path(TCC))
+            if not (access and not in_session or in_session and load("refuse", "") != "the session"):
+                sys.stderr.write("Could not write domain com.apple.locationd; exiting\n")
+                return 1
         have = store.setdefault(domain, {})
         if verb == "read" and key is None:
             if not have:
@@ -572,11 +577,11 @@ def refusals(m):
     code, out = m.run([m.path(DIR + "idream-setup.sh")])
     assert "Privacy & Security > Full Disk Access" in out and "RESULT: PARTLY DONE, problem with timezone location." in out, out
     m.stop()
-    os.makedirs(m.path("Library/Application Support/com.apple.TCC"))
-    m.write("Library/Application Support/com.apple.TCC/TCC.db", "SQLite")
+    os.makedirs(os.path.dirname(m.path(TCC)))
+    m.write(TCC, "SQLite")
     code, out = m.run([m.path(DIR + "idream-setup.sh")])
     assert "location: macOS did not take it" in out and "Full Disk Access" not in out, out
-    m.write("refuse", json.dumps(""))
+    m.write("refuse", json.dumps("the session"))
     code, out = m.run([m.path(DIR + "idream-setup.sh")])
     assert "location: set" in out and m.defaults("byhost:com.apple.locationd")["SimulatedLocationLongitude"] == "2.00000000", out
     m.host_down()

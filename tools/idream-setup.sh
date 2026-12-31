@@ -439,8 +439,12 @@ LOCATION_KEYS="LocationServicesEnabled AllowSimulatedLocations SimulatedLocation
 
 # They are locationd's own, not root's, and the folder they are in is one that macOS guards. Only its preferences
 # service writes there, and it takes them from the session of locationd's user. In the system's session it wants the
-# one who writes to have the file open, which macOS refuses to all without Full Disk Access.
-change_location() { launchctl asuser "$(id -u _locationd)" sudo -H -u _locationd defaults -currentHost "$@"; }
+# one who writes to have the file open, which macOS refuses to all without Full Disk Access: the way for a Terminal
+# that has it, should a macOS not take them in that session.
+change_location() {
+    launchctl asuser "$(id -u _locationd)" sudo -H -u _locationd defaults -currentHost "$@" 2>/dev/null ||
+        sudo -H -u _locationd defaults -currentHost "$@"
+}
 location_settings() { sudo -H -u _locationd defaults -currentHost read com.apple.locationd "$@"; } # as locationd sees them
 location_key() { location_settings "$1"; }
 
