@@ -2794,9 +2794,15 @@ static NSString *const screen_shaders = @"#include <metal_stdlib>\n"
         const uint8_t *page = hv_pvg_lite_display_page(lite);
         uint32_t where = page ? __atomic_load_n((const uint32_t *)(page + 0xe00), __ATOMIC_ACQUIRE) : 0xffffffff;
         if (ctex && where != 0xffffffff && (shown || page[0xe04])) {
+            /* The pointer is placed and sized in the display mode's pixels, like a hardware cursor plane; with a scaled
+               resolution chosen in macOS the surface is another size, and both go by the ratio (else the pointer
+               drifts away from where macOS has it, more the further from the top left corner). */
+            uint32_t mw = 0, mh = 0;
+            hv_pvg_lite_mode(&mw, &mh);
+            const float kx = mw ? (float)W / (float)mw : 1, ky = mh ? (float)H / (float)mh : 1;
             const float scale = cursor_scale();
-            float x = (float)(where & 0xffff) - hx * scale, y = (float)(where >> 16) - hy * scale;
-            float cw = cw0 * scale, ch = ch0 * scale;
+            float x = ((float)(where & 0xffff) - hx * scale) * kx, y = ((float)(where >> 16) - hy * scale) * ky;
+            float cw = cw0 * scale * kx, ch = ch0 * scale * ky;
             float r[4] = {x / W * 2 - 1, 1 - (y + ch) / H * 2, cw / W * 2, ch / H * 2};
             [e setRenderPipelineState:cursor_pipe];
             [e setVertexBytes:r length:sizeof r atIndex:0];
