@@ -40,16 +40,18 @@ static int id_active; /* this machine's identity is in `identity` */
    only by its magic in the scan does not. */
 static int patch_real;
 static _Atomic int active; /* the scan thread reads it; stop() clears it from the guest thread */
-static _Atomic int scan_busy; /* 1 while the scan thread is inside a pass; stop() waits for it, so the RAM the
+static _Atomic int scan_busy; /* 1 while the scan thread is inside a pass; join() waits for it, so the RAM the
                                  thread reads is never freed under it (a guest restart tore the machine down
                                  while the thread still scanned -> SIGSEGV in hv_dt_fixup_poll) */
-static int total_changed, diag, identity_logged;
+static _Atomic int leaving; /* join() is waiting: cut the pass in hand short, its RAM is about to go */
+static _Atomic int total_changed; /* stop() reads this and the counts below while a pass may still run */
+static int diag, identity_logged;
 static double started, last_pass;
 static uint64_t tracked[8];
 static int ntracked;
 static uint64_t final_off, final_len; /* the tree boot_args names, once known */
 static int have_final, final_adt; /* final_adt: Apple's magic-less ADT, not an FDT blob */
-static uint64_t passes, magic_seen, magic_valid, string_hits; /* what the scan saw, for the stop summary */
+static _Atomic uint64_t passes, magic_seen, magic_valid, string_hits; /* what the scan saw, for the stop summary */
 static int magic_logged, ba_logged;
 static uint64_t final_ba_off;
 static int have_final_ba_off, ba_cmd_logged;
@@ -99,15 +101,22 @@ static uint32_t le32(const uint8_t *p) {
     return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24;
 }
 
-/* A flattened device tree (v17 header), whole within avail. */
-static int is_dtb(const uint8_t *b, uint64_t avail) {
+/* A flattened device tree (v17 header), whole within avail. The header is read once, into h: the
+   guest keeps running while the host walks its tree, so every later bound comes from this copy. */
+static int dtb_header(const uint8_t *b, uint64_t avail, HvDtbHeader *h) {
     if (avail < 40 || be32(b) != 0xd00dfeed) return 0;
     uint32_t total = be32(b + 4), off_struct = be32(b + 8), off_strings = be32(b + 12);
     uint32_t version = be32(b + 20), size_strings = be32(b + 32), size_struct = be32(b + 36);
     if (version < 16 || version > 18 || total < 40 || total > (1u << 20) || total > avail) return 0;
-    return off_struct < total && off_strings < total && size_struct <= total - off_struct &&
-           size_strings <= total - off_strings;
+    if (!(off_struct < total && off_strings < total && size_struct <= total - off_struct &&
+          size_strings <= total - off_strings)) return 0;
+    if (h) *h = (HvDtbHeader){total, off_struct, off_strings, size_struct, size_strings};
+    return 1;
 }
+
+static int is_dtb(const uint8_t *b, uint64_t avail) { return dtb_header(b, avail, NULL); }
+
+int hv_dtb_header(const uint8_t *b, uint64_t avail, HvDtbHeader *h) { return dtb_header(b, avail, h); }
 
 /* The stock-only replacement: a tree that is not the machine's keeps its own model and name. */
 static int replace(uint8_t *data, uint32_t len, const char *stock, const char *want) {
@@ -425,12 +434,12 @@ static uint8_t *adt_find_path(uint8_t *root, uint64_t avail, const char *path, u
     return cur;
 }
 
-int hv_dt_fixup_blob(uint8_t *b, uint64_t avail) {
-    if (!is_dtb(b, avail)) return 0;
-    uint32_t off_struct = be32(b + 8), off_strings = be32(b + 12);
-    uint32_t size_strings = be32(b + 32), size_struct = be32(b + 36);
-    const uint8_t *strings = b + off_strings, *stop = b + off_struct + size_struct;
-    const uint8_t *p = b + off_struct;
+/* Walks the struct block within the bounds of a header read earlier. Each field is read once, and names
+   are compared from what was read, because the guest may write to the tree meanwhile. */
+int hv_dt_fixup_walk(uint8_t *b, const HvDtbHeader *h) {
+    const uint32_t size_strings = h->size_strings;
+    const uint8_t *strings = b + h->off_strings, *stop = b + h->off_struct + h->size_struct;
+    const uint8_t *p = b + h->off_struct;
     int depth = 0, in_product = 0, changed = 0;
     while (p + 4 <= stop) {
         uint32_t tok = be32(p);
@@ -441,11 +450,12 @@ int hv_dt_fixup_blob(uint8_t *b, uint64_t avail) {
             const uint8_t *name = p;
             while (p < stop && *p) p++;
             if (p >= stop) break;
+            size_t nlen = (size_t)(p - name); /* bytes before the NUL this pass saw */
             p++;
             p += (4 - ((uintptr_t)p & 3)) & 3;
             if (p > stop) break;
             depth++;
-            if (depth == 2) in_product = !strcmp((const char *)name, "product");
+            if (depth == 2) in_product = nlen == 7 && memcmp(name, "product", 7) == 0;
             continue;
         }
         if (tok == 2) { /* FDT_END_NODE */
@@ -461,7 +471,11 @@ int hv_dt_fixup_blob(uint8_t *b, uint64_t avail) {
         uint8_t *data = (uint8_t *)p;
         p += (len + 3) & ~3u;
         if (p > stop) break;
-        const char *pname = (const char *)(strings + nameoff);
+        char pname[32]; /* longer names are cut, and are none of those looked for */
+        size_t room = size_strings - nameoff;
+        if (room > sizeof pname - 1) room = sizeof pname - 1;
+        memcpy(pname, strings + nameoff, room);
+        pname[room] = 0;
         if (want_model[0] && (!strcmp(pname, "target-type") || (depth == 1 && !strcmp(pname, "model")) ||
                               !strcmp(pname, "prtp") || !strcmp(pname, "fdr-product-type") ||
                               !strcmp(pname, "sub-product-type"))) {
@@ -479,6 +493,12 @@ int hv_dt_fixup_blob(uint8_t *b, uint64_t avail) {
     return changed;
 }
 
+int hv_dt_fixup_blob(uint8_t *b, uint64_t avail) {
+    HvDtbHeader h;
+    if (!dtb_header(b, avail, &h)) return 0;
+    return hv_dt_fixup_walk(b, &h);
+}
+
 void hv_dt_fixup_set_identity(const HvPlatformId *id) {
     id_ready = 0;
     if (!id) return;
@@ -486,10 +506,8 @@ void hv_dt_fixup_set_identity(const HvPlatformId *id) {
     id_ready = 1;
 }
 
-static void wait_thread_done(void);
-
 int hv_dt_fixup_start(uint8_t *r, uint64_t size, uint64_t base, const char *product_name, const char *model_id) {
-    wait_thread_done(); /* never re-point ram under a thread that still reads the old one */
+    hv_dt_fixup_join(); /* never re-point ram under a thread that still reads the old one */
     ram = r;
     ram_size = size;
     ram_base = base;
@@ -699,6 +717,7 @@ static void find_boot_args_tree(void) {
         return;
     }
     for (uint64_t off = 0; off + 0x1000 <= ram_size; off += 0x1000) {
+        if (leaving) return;
         const uint64_t *q = (const uint64_t *)(ram + off);
         const uint16_t *h = (const uint16_t *)(ram + off);
         if (h[0] < 2 || h[0] > 3 || h[1] < 1 || h[1] > 3) continue; /* revision, version */
@@ -852,7 +871,7 @@ static void find_by_property(void) {
        firmware's eight-character serial and stock target-type written in afterwards
        (Sonoma's garbled serial; macOS 27's VirtualMac2,1 model identifier). Copies
        already tracked or held need no search, so their hits are skipped. */
-    while (pos + sizeof marker <= ram_size && hits < 64) {
+    while (pos + sizeof marker <= ram_size && hits < 64 && !leaving) {
         const uint8_t *hit = memmem(ram + pos, ram_size - pos, marker, sizeof marker);
         if (!hit) break;
         uint64_t hoff = (uint64_t)(hit - ram);
@@ -880,7 +899,7 @@ static void find_by_string(void) {
     size_t nlen = strlen(STOCK_NAME) + 1; /* the property value, NUL included */
     uint64_t pos = 0;
     int hits = 0;
-    while (pos + nlen <= ram_size) {
+    while (pos + nlen <= ram_size && !leaving) {
         const uint8_t *hit = memmem(ram + pos, ram_size - pos, STOCK_NAME, nlen);
         if (!hit) break;
         uint64_t hoff = (uint64_t)(hit - ram);
@@ -943,6 +962,7 @@ static void scan_pass(void) {
     }
     /* Page-aligned trees anywhere in RAM: iBoot may load the tree high. */
     for (uint64_t off = 0; off + 40 <= ram_size; off += 0x1000) {
+        if (leaving) return;
         const uint8_t *b = ram + off;
         if (b[0] != 0xd0 || b[1] != 0x0d || b[2] != 0xfe || b[3] != 0xed) continue;
         magic_seen++;
@@ -960,6 +980,7 @@ static void scan_pass(void) {
     /* Finer: iBoot's heap allocations are 16-byte aligned, not always page-aligned. */
     uint64_t limit = ram_size < SCAN_WINDOW ? ram_size : SCAN_WINDOW;
     for (uint64_t off = 0; off + 40 <= limit; off += 16) {
+        if ((off & 0xffff) == 0 && leaving) return;
         const uint8_t *b = ram + off;
         if (b[0] == 0xd0 && b[1] == 0x0d && b[2] == 0xfe && b[3] == 0xed) consider(off, limit - off);
     }
@@ -1012,12 +1033,20 @@ void hv_dt_fixup_run(void) {
     else pthread_detach(t);
 }
 
+/* Runs on CPU 0's thread, so it does not wait: a pass over all of RAM can take seconds. The pass in hand
+   ends by itself; hv_dt_fixup_join waits for it before the RAM goes. */
 void hv_dt_fixup_stop(void) {
     int was_active = atomic_exchange(&active, 0);
-    wait_thread_done();
     if (!was_active) return;
     fprintf(stderr, "hengevm: device tree: scan stopped after %llu passes (%llu tree magic seen, %llu valid, %llu name strings); %d string%s rewritten%s\n",
             (unsigned long long)passes, (unsigned long long)magic_seen, (unsigned long long)magic_valid,
             (unsigned long long)string_hits, total_changed, total_changed == 1 ? "" : "s",
             total_changed ? "" : ", the guest keeps its own name");
+}
+
+void hv_dt_fixup_join(void) {
+    atomic_store(&active, 0);
+    atomic_store(&leaving, 1);
+    wait_thread_done();
+    atomic_store(&leaving, 0);
 }

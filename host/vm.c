@@ -363,6 +363,7 @@ void hv_vm_destroy(void) {
         hv_dt_fixup_stop();
         dt_fixup_on = 0;
     }
+    hv_dt_fixup_join(); /* a scan stopped at the first frame may still be ending its last pass over RAM */
     hv_vmapple_destroy(&board);
     hv_disk_close(&disk);
     hv_disk_close(&aux);
