@@ -138,11 +138,12 @@ targets:
         basedOnDependencyAnalysis: false
     postBuildScripts:
       - name: Bundle the Mac helper
-        # What runs inside macOS for the clipboard and shared folder (tools/henge-agent.m).
+        # What runs inside macOS: for the clipboard and shared folder (tools/henge-agent.m), and what sets it up.
         script: |
           set -e
           cp "$SRCROOT/../build/henge-agent.gz" "$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/henge-agent.gz"
           cp "$SRCROOT/../tools/native-touch.sh" "$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/native-touch.sh"
+          cp "$SRCROOT/../tools/idream-setup.sh" "$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/idream-setup.sh"
           rm -f "$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/tl-samples.dmg"
           cp -X "$SRCROOT/../build/tl-samples.dmg" "$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/tl-samples.dmg"
         basedOnDependencyAnalysis: false

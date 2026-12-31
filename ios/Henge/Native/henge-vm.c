@@ -445,6 +445,13 @@ char *henge_share_take_clipboard(void) { return hv_share_take_clipboard(); }
 long henge_share_agent_seen(void) { return hv_share_agent_seen(); }
 int henge_share_agent_legacy(void) { return hv_share_agent_legacy(); }
 void henge_vm_set_location(double lat, double lon, double alt, double acc, double ts) { hv_share_set_location(lat, lon, alt, acc, ts); }
+void henge_share_set_timezone(const char *id) { hv_share_set_timezone(id); }
+void henge_share_set_keep_updates(int keep) { hv_share_set_keep_updates(keep); }
+void henge_share_set_location_allowed(int on) { hv_share_set_location_allowed(on); }
+char *henge_share_setup_status(void) { return hv_share_setup_status(); }
+long henge_share_setup_seen(void) { return hv_share_setup_seen(); }
+const char *henge_setup_daemon_plist(void) { return hv_share_setup_daemon_plist(); }
+const char *henge_touch_flag_plist(void) { return hv_share_touch_flag_plist(); }
 void henge_vm_set_mdns_handler(henge_mdns_tx_cb cb) {
     hv_net_set_mdns_handler(cb);
 }

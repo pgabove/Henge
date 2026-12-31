@@ -50,7 +50,7 @@ RESTORE_OBJ = $(patsubst third_party/%.c,$(RB)/%.o,$(IRECV_SRC) $(MUXD_SRC) $(ID
 # The helper that runs inside macOS on a virtual Mac (share.c serves it to the guest).
 $(B)/henge-agent: tools/henge-agent.m tools/henge-agent.entitlements
 	@mkdir -p $(B)
-	env -u SDKROOT -u IPHONEOS_DEPLOYMENT_TARGET xcrun --sdk macosx clang -arch arm64 -mmacosx-version-min=12.0 -fobjc-arc -Wall -Wextra -O2 -framework AppKit -framework CoreLocation $< -o $@
+	env -u SDKROOT -u IPHONEOS_DEPLOYMENT_TARGET xcrun --sdk macosx clang -arch arm64 -mmacosx-version-min=12.0 -fobjc-arc -Wall -Wextra -O2 -framework AppKit $< -o $@
 	codesign -f -s - $@
 
 # Compressed in the app: tools that sign an IPA would try to sign a bare Mach-O too.
@@ -168,6 +168,19 @@ $(B)/test_serial: tests/test_serial.c devices/serial.c devices/serial.h | $(B)
 	$(CC) $(CFLAGS) tests/test_serial.c devices/serial.c -o $@
 $(B)/test_platform: tests/test_platform.c devices/platform.c devices/platform.h devices/serial.c devices/serial.h | $(B)
 	$(CC) $(CFLAGS) tests/test_platform.c devices/platform.c devices/serial.c -o $@
+# What the app has for the setup inside macOS (host/share.c), and the setup itself (tools/idream-setup.sh) with
+# stand-ins for macOS's tools. Both run on Linux too.
+SHARE_CC = $(CC) $(CFLAGS) $(if $(filter Linux,$(shell uname)),-Itests/linux -include share_compat.h)
+$(B)/test_share_setup: tests/test_share_setup.c host/share.c host/share.h | $(B)
+	$(SHARE_CC) tests/test_share_setup.c host/share.c -lpthread $(if $(filter Linux,$(shell uname)),-lm) -o $@
+$(B)/share_host: tests/share_host.c host/share.c host/share.h | $(B)
+	$(SHARE_CC) tests/share_host.c host/share.c -lpthread $(if $(filter Linux,$(shell uname)),-lm) -o $@
+
+test-setup: $(B)/test_share_setup $(B)/share_host
+	$(B)/test_share_setup
+	python3 -B tests/test_idream_setup.py $(B)/share_host $(B)/test_share_setup
+.PHONY: test-setup
+
 TESTS += $(B)/test_cfg_recovery
 $(B)/test_cfg_recovery: tests/test_cfg_recovery.c devices/cfg.c devices/cfg.h devices/serial.c devices/serial.h core/machine.h | $(B)
 	$(CC) $(CFLAGS) tests/test_cfg_recovery.c devices/cfg.c devices/serial.c -o $@

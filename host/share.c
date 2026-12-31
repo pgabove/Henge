@@ -5,7 +5,8 @@
    10.0.2.4:80 to a Unix socket in the app's own storage: no TCP port is open, so other apps can't reach this.
 
    /.henge/ is not part of the folder. It has the clipboard, where the helper inside macOS (tools/henge-agent.m)
-   waits for the device's clipboard and sends the guest's, and what it takes to install that helper.
+   waits for the device's clipboard and sends the guest's, and what it takes to install that helper. As /.idream/ it
+   also has the setup that macOS does by itself (tools/idream-setup.sh): the script, the settings it goes by, and its report.
 
    Locks are accepted but not enforced: macOS only writes to a server that offers them, and there is one client. */
 #include "share.h"
@@ -34,6 +35,9 @@
 #define HEAD_MAX (32 * 1024)
 #define SMALL_BODY_MAX (16 * 1024 * 1024) /* a clipboard, or a request's XML */
 #define TEMP_PREFIX ".henge-put-"
+#define STATUS_MAX 4096        /* the setup's report */
+#define WAIT_MAX 300           /* seconds a guest may ask to be kept waiting for news */
+#define FAR_METRES 500.0       /* the setup hears of a new position from here on: each one costs macOS a restart of its location service */
 
 static char root[PATH_MAX];
 static char agent_path[PATH_MAX];
@@ -103,6 +107,99 @@ void hv_share_set_location(double lat, double lon, double alt, double acc, doubl
     pthread_cond_broadcast(&loc_cond);
     pthread_mutex_unlock(&loc_mu);
 }
+
+/* ---- the setup inside macOS ---- */
+
+/* Under loc_mu too, so that one wait of the guest's covers its settings and the position. */
+static char setup_zone[64];
+static int setup_keep_updates;
+static int setup_no_location;
+static unsigned long setup_seq; /* goes up with every change, and starts at the time: another run of the app never repeats one */
+static char *setup_report;
+static time_t setup_heard;
+
+static void settings_changed(void) {
+    setup_seq = setup_seq ? setup_seq + 1 : (unsigned long)time(NULL);
+    pthread_cond_broadcast(&loc_cond);
+}
+
+void hv_share_set_timezone(const char *id) {
+    size_t n = id ? strlen(id) : 0;
+    if (!n || n >= sizeof setup_zone || id[0] == '/') return;
+    if (strspn(id, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_/+-") != n) return;
+    pthread_mutex_lock(&loc_mu);
+    if (strcmp(setup_zone, id) != 0) {
+        memcpy(setup_zone, id, n + 1);
+        settings_changed();
+    }
+    pthread_mutex_unlock(&loc_mu);
+}
+
+static void set_switch(int *which, int value) {
+    pthread_mutex_lock(&loc_mu);
+    if (*which != value) {
+        *which = value;
+        settings_changed();
+    }
+    pthread_mutex_unlock(&loc_mu);
+}
+
+void hv_share_set_keep_updates(int keep) { set_switch(&setup_keep_updates, keep != 0); }
+void hv_share_set_location_allowed(int on) { set_switch(&setup_no_location, on == 0); }
+
+char *hv_share_setup_status(void) {
+    pthread_mutex_lock(&loc_mu);
+    char *text = setup_report ? strdup(setup_report) : NULL;
+    pthread_mutex_unlock(&loc_mu);
+    return text;
+}
+
+long hv_share_setup_seen(void) {
+    pthread_mutex_lock(&loc_mu);
+    long ago = setup_heard ? (long)(time(NULL) - setup_heard) : -1;
+    pthread_mutex_unlock(&loc_mu);
+    return ago;
+}
+
+/* The next Mac hasn't said anything yet, whatever the one before it said. */
+static void forget_setup(void) {
+    pthread_mutex_lock(&loc_mu);
+    free(setup_report);
+    setup_report = NULL;
+    setup_heard = 0;
+    pthread_mutex_unlock(&loc_mu);
+}
+
+#define PLIST_HEAD \
+    "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n" \
+    "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n" \
+    "<plist version=\"1.0\"><dict>\n"
+
+/* At every start, as root: this app's setup script, or the copy from last time when nothing answers for five minutes.
+   It asks nobody but the emulator itself. The network may take a while to come up, hence the tries. */
+static const char setup_daemon_plist[] = PLIST_HEAD
+    "<key>Label</key><string>com.idream.setup</string>\n"
+    "<key>ProgramArguments</key><array><string>/bin/sh</string><string>-c</string><string>\n"
+    "D=\"/Library/Application Support/iDream\"; S=\"$D/idream-setup.sh\"; N=\"$D/idream-setup.new\"; i=0\n"
+    "umask 022; mkdir -p \"$D\"; chown root:wheel \"$D\"\n"
+    "while [ $i -lt 60 ]; do\n"
+    "  if curl -fs --connect-timeout 5 -m 30 -o \"$N\" http://" HV_SHARE_ADDR "/.idream/setup; then\n"
+    "    chown root:wheel \"$N\"; mv -f \"$N\" \"$S\"; break\n"
+    "  fi\n"
+    "  i=$((i+1)); sleep 5\n"
+    "done\n"
+    "rm -f \"$N\"\n"
+    "if [ -f \"$S\" ]; then exec /bin/sh \"$S\" boot; fi\n"
+    "</string></array>\n"
+    "<key>RunAtLoad</key><true/>\n"
+    "</dict></plist>\n";
+
+static const char touch_flag_plist[] = PLIST_HEAD
+    "<key>SupportExternalTouchscreen</key><dict><key>Enabled</key><true/></dict>\n"
+    "</dict></plist>\n";
+
+const char *hv_share_setup_daemon_plist(void) { return setup_daemon_plist; }
+const char *hv_share_touch_flag_plist(void) { return touch_flag_plist; }
 
 /* ---- the touchscreen's cable ---- */
 
@@ -635,6 +732,12 @@ static int do_lock(Conn *c, Request *r) {
 /* What "curl -s http://10.0.2.4/.henge/install | sh" runs in macOS. */
 static const char install_script[] =
     "#!/bin/sh\n"
+    "S=/Library/LaunchAgents/com.henge.agent.plist\n" /* set up for everyone already (tools/idream-setup.sh): that one, not a second */
+    "if [ -f \"$S\" ]; then\n"
+    "  launchctl kickstart -k \"gui/$(id -u)/com.henge.agent\" 2>/dev/null || launchctl bootstrap \"gui/$(id -u)\" \"$S\"\n"
+    "  echo 'iDream is set up. Shared folder: ~/iDream (log: ~/Library/Logs/henge-agent.log)'\n"
+    "  exit\n"
+    "fi\n"
     "D=\"$HOME/Library/Application Support/Henge\"\n"
     "P=\"$HOME/Library/LaunchAgents/com.henge.agent.plist\"\n"
     "mkdir -p \"$D\" \"$HOME/Library/LaunchAgents\"\n"
@@ -732,17 +835,31 @@ static int serve_file(Conn *c, Request *r, const char *path) {
 
 static int serve_agent(Conn *c, Request *r) { return serve_file(c, r, agent_path); }
 
-/* The native touch setup (tools/native-touch.sh, run with sudo in macOS) sits beside the agent in the app. */
-static int serve_native_touch(Conn *c, Request *r) {
-    char path[PATH_MAX];
-    path[0] = 0;
+/* The scripts for macOS (tools/native-touch.sh and tools/idream-setup.sh, both for root) sit beside the agent in the app. */
+static void beside_agent(const char *name, char *path, size_t cap) {
     const char *slash = strrchr(agent_path, '/');
-    if (slash && (size_t)(slash - agent_path) + 20 < sizeof path)
-        snprintf(path, sizeof path, "%.*s/native-touch.sh", (int)(slash - agent_path), agent_path);
+    int n = slash ? snprintf(path, cap, "%.*s/%s", (int)(slash - agent_path), agent_path, name) : -1;
+    if (n < 0 || (size_t)n >= cap) path[0] = 0;
+}
+
+static int serve_beside(Conn *c, Request *r, const char *name) {
+    char path[PATH_MAX];
+    beside_agent(name, path, sizeof path);
     return serve_file(c, r, path);
 }
 
-/* GET ?since=N waits up to 25 s for a newer clipboard than N. */
+/* A value in the query, or NULL. */
+static const char *query_value(const Request *r, const char *name) {
+    size_t n = strlen(name);
+    for (const char *q = r->query; q; q = strchr(q, '&')) {
+        if (*q == '&') q++;
+        if (!strncmp(q, name, n) && q[n] == '=') return q + n + 1;
+    }
+    return NULL;
+}
+
+/* GET ?since=N waits up to 25 s for a newer clipboard than N. An agent that counted along with an earlier run of the
+   app is ahead of this one: it hears at once where this one is, or it would miss what comes next. */
 static int clipboard_get(Conn *c, Request *r, int is_idream) {
     if (body_discard(c, r) != 0) return -1;
     unsigned long since = 0;
@@ -757,7 +874,7 @@ static int clipboard_get(Conn *c, Request *r, int is_idream) {
     time_t tnow = time(NULL);
     agent_seen = tnow;
     if (is_idream) agent_idream_seen = tnow;
-    while (device_seq <= since && pthread_cond_timedwait(&clip_cond, &clip_mu, &until) != ETIMEDOUT) {}
+    while (device_seq == since && pthread_cond_timedwait(&clip_cond, &clip_mu, &until) != ETIMEDOUT) {}
     tnow = time(NULL);
     agent_seen = tnow;
     if (is_idream) agent_idream_seen = tnow;
@@ -785,23 +902,44 @@ static int clipboard_put(Conn *c, Request *r, int is_idream) {
     return respond_empty(c, r, 204, "No Content");
 }
 
+static double metres_between(double lat1, double lon1, double lat2, double lon2) {
+    const double rad = 3.14159265358979 / 180.0, r = 6371000.0;
+    double a = sin((lat2 - lat1) * rad / 2), b = sin((lon2 - lon1) * rad / 2);
+    double h = a * a + cos(lat1 * rad) * cos(lat2 * rad) * b * b;
+    return 2 * r * asin(sqrt(h < 1.0 ? h : 1.0));
+}
+
+/* GET ?since=N waits up to 25 s for a newer position than N. The setup script asks another way, which costs it next
+   to nothing: ?from=LAT,LON for one that is far from there, ?settings=N to hear at once when the settings are others
+   than those, and ?wait=SECONDS for how long. */
 static int location_get(Conn *c, Request *r) {
     if (body_discard(c, r) != 0) return -1;
-    unsigned long since = 0;
-    const char *q = strstr(r->query, "since=");
-    if (q) since = strtoul(q + 6, NULL, 10);
+    const char *q = query_value(r, "since"), *known = query_value(r, "settings"), *from = query_value(r, "from"), *w = query_value(r, "wait");
+    unsigned long since = q ? strtoul(q, NULL, 10) : 0, settings = known ? strtoul(known, NULL, 10) : 0;
+    double lat = 0, lon = 0;
+    if (from && sscanf(from, "%lf,%lf", &lat, &lon) != 2) from = NULL;
+    long wait = w ? strtol(w, NULL, 10) : 25;
+    if (wait < 0 || wait > WAIT_MAX) wait = WAIT_MAX;
     struct timespec until;
     struct timeval now;
     gettimeofday(&now, NULL);
-    until.tv_sec = now.tv_sec + 25;
+    until.tv_sec = now.tv_sec + wait;
     until.tv_nsec = now.tv_usec * 1000;
     pthread_mutex_lock(&loc_mu);
-    while ((!loc_valid || loc_seq <= since) && pthread_cond_timedwait(&loc_cond, &loc_mu, &until) != ETIMEDOUT) {}
+    if (since > loc_seq) since = 0; /* counted with an earlier run of the app */
+    if (known) setup_heard = time(NULL);
+    int has_new, other_settings;
+    do {
+        other_settings = known && setup_seq != settings;
+        has_new = loc_valid && !setup_no_location && loc_seq > since && (!from || !(metres_between(lat, lon, loc_lat, loc_lon) <= FAR_METRES));
+    } while (!other_settings && !has_new && pthread_cond_timedwait(&loc_cond, &loc_mu, &until) != ETIMEDOUT);
+    if (known) setup_heard = time(NULL);
     unsigned long seq = loc_seq;
-    int has_new = (loc_valid && seq > since);
     char payload[256];
     int plen = 0;
-    if (has_new) {
+    if (other_settings) {
+        plen = snprintf(payload, sizeof payload, "{\"settings\":%lu}", setup_seq);
+    } else if (has_new) {
         plen = snprintf(payload, sizeof payload,
                         "{\"latitude\":%.8f,\"longitude\":%.8f,\"altitude\":%.2f,\"horizontalAccuracy\":%.2f,\"timestamp\":%.3f}",
                         loc_lat, loc_lon, loc_alt, loc_acc, loc_ts);
@@ -809,8 +947,70 @@ static int location_get(Conn *c, Request *r) {
     pthread_mutex_unlock(&loc_mu);
     char headers[96];
     snprintf(headers, sizeof headers, "Content-Type: application/json\r\nX-Henge-Seq: %lu\r\n", seq);
-    if (has_new && plen > 0) return respond(c, r, 200, "OK", headers, payload, (size_t)plen);
+    if (plen > 0) return respond(c, r, 200, "OK", headers, payload, (size_t)plen);
     return respond(c, r, 204, "No Content", headers, NULL, 0);
+}
+
+/* A file's checksum and length, as macOS's cksum has them. Nothing for a file that isn't there. */
+static void add_sum(Text *t, const char *key, const char *path) {
+    FILE *f = path[0] ? fopen(path, "rb") : NULL;
+    if (!f) return;
+    uint32_t crc = 0;
+    unsigned long long len = 0;
+    unsigned char buf[4096];
+    for (size_t got; (got = fread(buf, 1, sizeof buf, f)) > 0; len += got) {
+        for (size_t i = 0; i < got; i++) {
+            crc ^= (uint32_t)buf[i] << 24;
+            for (int bit = 0; bit < 8; bit++) crc = crc & 0x80000000u ? crc << 1 ^ 0x04c11db7u : crc << 1;
+        }
+    }
+    fclose(f);
+    for (unsigned long long n = len; n; n >>= 8) {
+        crc ^= (uint32_t)(n & 0xff) << 24;
+        for (int bit = 0; bit < 8; bit++) crc = crc & 0x80000000u ? crc << 1 ^ 0x04c11db7u : crc << 1;
+    }
+    addf(t, "%s=%u-%llu\n", key, ~crc, len);
+}
+
+/* What the setup script goes by, a key=value line each. The sums tell it when this app has another version of a part. */
+static int settings_get(Conn *c, Request *r) {
+    if (body_discard(c, r) != 0) return -1;
+    char path[PATH_MAX];
+    Text t = {0};
+    pthread_mutex_lock(&loc_mu);
+    if (!setup_seq) settings_changed();
+    setup_heard = time(NULL);
+    addf(&t, "seq=%lu\n", setup_seq);
+    if (setup_zone[0]) addf(&t, "timezone=%s\n", setup_zone);
+    addf(&t, "updates=%s\n", setup_keep_updates ? "keep" : "off");
+    addf(&t, "location=%s\n", setup_no_location ? "off" : "on");
+    pthread_mutex_unlock(&loc_mu);
+    add_sum(&t, "agent", agent_path);
+    beside_agent("native-touch.sh", path, sizeof path);
+    add_sum(&t, "native-touch", path);
+    beside_agent("idream-setup.sh", path, sizeof path);
+    add_sum(&t, "setup", path);
+    int rc = respond(c, r, 200, "OK", "Content-Type: text/plain\r\nCache-Control: no-store\r\n", t.s, t.len);
+    free(t.s);
+    return rc;
+}
+
+static int setup_status_put(Conn *c, Request *r) {
+    size_t len = 0;
+    char *text = body_small(c, r, &len);
+    if (!text) return -1;
+    if (len > STATUS_MAX) {
+        free(text);
+        return respond_empty(c, r, 413, "Payload Too Large");
+    }
+    for (size_t i = 0; i < len; i++) /* it goes on the screen */
+        if ((unsigned char)text[i] < ' ' && text[i] != '\n') text[i] = ' ';
+    pthread_mutex_lock(&loc_mu);
+    free(setup_report);
+    setup_report = text;
+    setup_heard = time(NULL);
+    pthread_mutex_unlock(&loc_mu);
+    return respond_empty(c, r, 204, "No Content");
 }
 
 /* The touchscreen out of its port or back in, so a script in macOS can have it set up afresh: a line saying how it is now. */
@@ -836,7 +1036,14 @@ static int serve_henge(Conn *c, Request *r, size_t prefix_len) {
         return respond(c, r, 200, "OK", "Content-Type: text/plain\r\n", s, strlen(s));
     }
     if (!strcmp(what, "agent") && !strcmp(r->method, "GET")) return serve_agent(c, r);
-    if (!strcmp(what, "native-touch") && !strcmp(r->method, "GET")) return serve_native_touch(c, r);
+    if (!strcmp(what, "native-touch") && !strcmp(r->method, "GET")) return serve_beside(c, r, "native-touch.sh");
+    if (!strcmp(what, "setup") && !strcmp(r->method, "GET")) return serve_beside(c, r, "idream-setup.sh");
+    if (!strcmp(what, "setup-daemon") && !strcmp(r->method, "GET")) {
+        if (body_discard(c, r) != 0) return -1;
+        return respond(c, r, 200, "OK", "Content-Type: text/plain\r\n", setup_daemon_plist, sizeof setup_daemon_plist - 1);
+    }
+    if (!strcmp(what, "settings") && !strcmp(r->method, "GET")) return settings_get(c, r);
+    if (!strcmp(what, "setup-status") && !strcmp(r->method, "PUT")) return setup_status_put(c, r);
     if (!strcmp(what, "touch-unplug") && !strcmp(r->method, "POST")) return serve_touch_plug(c, r, 0, 0);
     if (!strcmp(what, "touch-plug") && !strcmp(r->method, "POST")) return serve_touch_plug(c, r, 1, 0);
     if (!strcmp(what, "touch-plug-plain") && !strcmp(r->method, "POST")) return serve_touch_plug(c, r, 1, 1);
@@ -1004,6 +1211,7 @@ static void *listener(void *arg) {
 
 int hv_share_start(const char *folder, const char *socket_path, const char *agent) {
     static int started;
+    forget_setup();
     if (started) return 0;
     if (!realpath(folder, root)) return -1;
     if (agent) snprintf(agent_path, sizeof agent_path, "%s", agent);

@@ -4,6 +4,7 @@
 #   sudo sh native-touch.sh          try it, and set it up if macOS takes it
 #   sh native-touch.sh check         what macOS did with the touchscreen, and how it stands
 #   sudo sh native-touch.sh undo     take everything out again
+#   sudo sh native-touch.sh install  put it in place without trying it first (for idream-setup.sh)
 #
 # macOS 27 lets a USB touchscreen touch only a display that its HID service names in a "displayUUID" string.
 # WindowServer looks once, when the service appears, and logs "digitizer service has no usable displayUUID
@@ -466,6 +467,15 @@ set_up() {
     fi
 }
 
+# What set_up leaves behind, for a Mac where nobody is there to watch it being tried. Whoever calls starts the daemon.
+put_in_place() {
+    need_root
+    rm -f "$CRASHES"
+    drop_old_helper
+    flag_on || say "Could not turn on macOS's switch for external touchscreens; going on without it."
+    install_daemon
+}
+
 # The last line, and the details on the clipboard, to paste to Claude.
 finish() {
     say "RESULT: $1"
@@ -599,6 +609,7 @@ main() {
     boot) at_boot ;;
     check) check ;;
     undo) undo ;;
+    install) put_in_place ;;
     *) echo "usage: native-touch.sh [check | undo]"; exit 2 ;;
     esac
 }
