@@ -1,0 +1,3 @@
+say "Who has to show the file open"
+sed -n "/^cat > .tmp.cf.c/,/^d() {/p" lab/33-dis.sh > /tmp/mk2.sh; . /tmp/mk2.sh
+for f in "-[CFPDSource validateMessage:withNewKey:newValue:plistIsAvailableToRead:containerPath:fileUID:mode:diagnosticMessage:]" "-[CFPDSource validatePOSIXPermissionsForMessage:accessType:fileUID:mode:fullyValidated:]" "-[CFPDSource validateMessage:withNewKey:newValue:plistIsAvailableToRead:containerPath:fileUID:diagnosticMessage:]" "-[CFPDSource validatePOSIXPermissionsForMessage:accessType:fullyValidated:]" "-[CFPDSource validatePOSIXPermissionsForMessage:accessType:fileUID:mode:fullyValidated:]"; do echo "@@@@ $f"; d "$f" | head -420; done
