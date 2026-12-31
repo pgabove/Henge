@@ -45,6 +45,11 @@ static char identity_board[32], identity_serial[32], identity_mlb[32];
 static uint8_t identity_mac[6];
 static int identity_has_mac;
 static int recovery_boot;
+static int plain_boot;
+
+void henge_vm_set_plain(int on) {
+    plain_boot = on ? 1 : 0;
+}
 
 void henge_vm_set_recovery(int enabled) {
     recovery_boot = enabled ? 1 : 0;
@@ -233,7 +238,7 @@ static int boot_or_resume(const char *rom, const char *disk, const char *aux, ui
         snprintf(err, errlen, "Henge has no JIT region. Turn on JIT first.");
         return failed_start();
     }
-    HvVmConfig c = {.rom = rom, .disk = disk, .aux = aux, .ecid = ecid, .seed = seed, .ram_mb = ram_mb, .ncpus = cpus, .log = 1, .recovery = recovery_boot, .resuming = resume != NULL,
+    HvVmConfig c = {.rom = rom, .disk = disk, .aux = aux, .ecid = ecid, .seed = seed, .ram_mb = ram_mb, .ncpus = cpus, .log = 1, .recovery = recovery_boot, .plain = plain_boot, .resuming = resume != NULL,
                     .serial = identity_serial[0] ? identity_serial : NULL,
                     .model = identity_model[0] ? identity_model : NULL,
                     .soc_name = identity_soc[0] ? identity_soc : NULL,

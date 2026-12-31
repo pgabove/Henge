@@ -82,7 +82,9 @@ enum MachineStorageSafety {
     static let knownMachineEntries = [
         "disk.img", "disk.img.hvsparse", "AVPBooter.vmapple2.bin", "auxiliary.bin",
         "machine.json", "installed", ".installing", "preview.jpg",
-        "resume.hsnap", "resume.hsnap.part", "restore"
+        "resume.hsnap", "resume.hsnap.part", "restore",
+        "disk.before-update.img", "auxiliary.before-update.bin", // MacUpdate.swift
+        "disk.img.going-back", "auxiliary.bin.going-back"
     ]
 
     private struct Identity: Decodable { let ecid: UInt64 }

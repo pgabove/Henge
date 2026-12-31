@@ -103,6 +103,8 @@ void henge_vm_set_hardware_identity(const char *soc_name, const char *product_na
                                     const char *board_id, const char *serial, const char *mac_en0,
                                     const char *mlb);
 void henge_vm_set_recovery(int enabled);
+/* Start as the virtual Mac it is, without the identity set above (HvVmConfig.plain). For a macOS update. Before boot. */
+void henge_vm_set_plain(int on);
 /* The panel's physical size; 0, 0 for the default (a ~122 ppi, 1x screen). Before boot. */
 void henge_vm_set_display_mm(uint32_t width_mm, uint32_t height_mm);
 /* The Mac gets a USB touchscreen the size of its screen (the kind a touch monitor's panel is). After

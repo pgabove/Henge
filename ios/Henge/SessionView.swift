@@ -823,7 +823,7 @@ struct SessionView: View {
                     }
 
                     Button {
-                        UIPasteboard.general.string = "sudo defaults write /Library/Preferences/com.apple.SoftwareUpdate AutomaticCheckEnabled -bool false; sudo defaults write /Library/Preferences/com.apple.SoftwareUpdate AutomaticDownload -bool false; sudo defaults write /Library/Preferences/com.apple.SoftwareUpdate AutomaticallyInstallMacOSUpdates -bool false; sudo defaults write /Library/Preferences/com.apple.SoftwareUpdate ConfigDataInstall -bool false; sudo defaults write /Library/Preferences/com.apple.SoftwareUpdate CriticalUpdateInstall -bool false; sudo defaults write /Library/Preferences/com.apple.commerce AutoUpdate -bool false; echo \"Auto-updates disabled\""
+                        UIPasteboard.general.string = "sudo defaults write /Library/Preferences/com.apple.SoftwareUpdate AutomaticCheckEnabled -bool false; sudo defaults write /Library/Preferences/com.apple.SoftwareUpdate AutomaticDownload -bool false; sudo defaults write /Library/Preferences/com.apple.SoftwareUpdate AutomaticallyInstallMacOSUpdates -bool false; sudo defaults write /Library/Preferences/com.apple.SoftwareUpdate ConfigDataInstall -bool false; sudo defaults write /Library/Preferences/com.apple.SoftwareUpdate CriticalUpdateInstall -bool false; sudo defaults write /Library/Preferences/com.apple.commerce AutoUpdate -bool false; sudo defaults write /Library/Preferences/com.apple.SoftwareUpdate SplatEnabled -bool false; echo \"Auto-updates disabled\""
                         copiedTerminalTag = "updates"
                     } label: {
                         HStack {
@@ -1036,6 +1036,8 @@ struct SessionView: View {
             configuredMac.resolvedMacAddress,
             configuredMac.resolvedMLB
         )
+        henge_vm_set_plain(configuredMac.updating == true ? 1 : 0)
+        if configuredMac.updating == true { HengeLog.log("session", "ready for a macOS update: starting as a plain virtual Mac") }
         HengeLog.log(
             "session",
             "Hardware identity: \(configuredMac.resolvedProductName) (\(configuredMac.resolvedModelID), \(configuredMac.resolvedBoardID), \(configuredMac.resolvedChipName)), SN \(configuredMac.resolvedSerial), MLB \(configuredMac.resolvedMLB), MAC \(configuredMac.resolvedMacAddress)"

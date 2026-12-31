@@ -12,6 +12,7 @@ struct MacSettingsView: View {
         case confirmEject
         case confirmDelete
         case confirmExpandDisk
+        case confirmUndoUpdate
     }
 
     private let apfsResizeCommand = "sudo diskutil apfs resizeContainer disk0s2 0"
@@ -57,6 +58,8 @@ struct MacSettingsView: View {
             return mac.isExternal ? L10n.format("Permanently delete \"%@\" from SSD?", String(describing: mac.name)) : L10n.format("Delete \"%@\"?", String(describing: mac.name))
         case .confirmExpandDisk:
             return L10n.format("Expand \"%@\" disk to %@ GB?", String(describing: mac.name), String(describing: targetDiskGB))
+        case .confirmUndoUpdate:
+            return L10n.format("Take \"%@\" back to before the update?", String(describing: mac.name))
         case .none:
             return ""
         }
@@ -665,6 +668,11 @@ struct MacSettingsView: View {
                 .padding(17)
                 .deskCard()
 
+                if !mac.isExternal {
+                    DeskHeading(L10n.text("Update macOS (Experimental)"))
+                    macUpdate
+                }
+
                 DeskHeading(L10n.text("Manage & Eject"))
                 manage
             }
@@ -722,6 +730,10 @@ struct MacSettingsView: View {
                         targetDiskGB = max(next, min(512, updated.diskGB + 64))
                     }
                 }
+            case .confirmUndoUpdate:
+                Button(L10n.text("Go Back"), role: .destructive) {
+                    machines.undoUpdate(mac) { mac = $0 }
+                }
             }
         } message: { dialog in
             switch dialog {
@@ -735,6 +747,8 @@ struct MacSettingsView: View {
                 }
             case .confirmExpandDisk:
                 Text(L10n.format("Increases the virtual disk limit from %@ GB to %@ GB. Virtual disks cannot be shrunk later. After expanding, start macOS and run \"sudo diskutil apfs resizeContainer disk0s2 0\" in Terminal.", String(describing: mac.diskGB), String(describing: targetDiskGB)))
+            case .confirmUndoUpdate:
+                Text(L10n.text("Everything done in this Mac since you got it ready for the update is lost."))
             }
         }
     }
@@ -772,6 +786,35 @@ struct MacSettingsView: View {
         .padding(.vertical, 10)
         .background(Desk.raised.opacity(0.65), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(Desk.hairline, lineWidth: 0.5))
+    }
+
+    /// Updating macOS from inside the Mac: see MacUpdate.swift.
+    private var macUpdate: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if mac.updating == true {
+                Text(L10n.text("Ready for a macOS update")).font(.system(size: 16, weight: .semibold)).foregroundStyle(Desk.good)
+                Text(L10n.text("Start this Mac and open System Settings › General › Software Update. When the new macOS has started and works, shut it down and come back here."))
+                    .font(.system(size: 13)).foregroundStyle(Desk.dim)
+                Button(L10n.text("It Works: Keep the Update")) { machines.keepUpdate(mac) { mac = $0 } }
+                    .font(.system(size: 15, weight: .semibold)).foregroundStyle(Desk.accentLight)
+                    .disabled(machines.isBusy || Machines.isVMRunning)
+                Button(L10n.text("Go Back to Before the Update…")) { activeDialog = .confirmUndoUpdate }
+                    .font(.system(size: 15, weight: .semibold)).foregroundStyle(Desk.bad)
+                    .disabled(machines.isBusy || Machines.isVMRunning)
+            } else {
+                Text(L10n.text("Keeps a copy of this Mac and starts it in the way Apple signs updates for. If the update goes wrong, you can go back to the copy. Leave about 30 GB free on the iPad."))
+                    .font(.system(size: 13)).foregroundStyle(Desk.dim)
+                Button(L10n.text("Get Ready to Update macOS")) {
+                    save()
+                    machines.beginUpdate(mac) { mac = $0 }
+                }
+                .font(.system(size: 15, weight: .semibold)).foregroundStyle(Desk.accentLight)
+                .disabled(machines.isBusy || Machines.isVMRunning)
+            }
+        }
+        .padding(17)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .deskCard()
     }
 
     private var manage: some View {

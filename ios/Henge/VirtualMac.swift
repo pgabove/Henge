@@ -136,6 +136,9 @@ struct VirtualMac: Identifiable, Codable, Hashable {
     var externalRelativePath: String?
     var cpuCount: Int?
 
+    /// Set while macOS is being updated from inside this Mac (MacUpdate.swift).
+    var updating: Bool?
+
     // Persistent Mac hardware identity for Apple ID / Apple Music / iCloud
     var hardwareProductName: String?
     var hardwareModelID: String?

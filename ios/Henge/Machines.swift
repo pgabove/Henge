@@ -478,11 +478,61 @@ final class Machines: ObservableObject {
         }
     }
 
+    /// Gets a Mac ready to update macOS from inside: a copy of it is kept, and it starts as a plain virtual Mac.
+    func beginUpdate(_ mac: VirtualMac, onComplete: @escaping (VirtualMac) -> Void) {
+        changeForUpdate(mac, to: true, onComplete: onComplete) { try MacUpdate.keep(in: $0) }
+    }
+
+    /// The updated macOS stays, and the copy from before goes.
+    func keepUpdate(_ mac: VirtualMac, onComplete: @escaping (VirtualMac) -> Void) {
+        changeForUpdate(mac, to: nil, onComplete: onComplete) { try MacUpdate.removeKept(in: $0) }
+    }
+
+    /// The Mac is as it was before the update again.
+    func undoUpdate(_ mac: VirtualMac, onComplete: @escaping (VirtualMac) -> Void) {
+        changeForUpdate(mac, to: nil, onComplete: onComplete) { try MacUpdate.goBack(in: $0) }
+    }
+
+    private func changeForUpdate(_ mac: VirtualMac, to updating: Bool?, onComplete: (VirtualMac) -> Void, _ work: (URL) throws -> Void) {
+        lastError = nil
+        guard !Self.isVMRunning && !isBusy && henge_vm_can_start() != 0 else {
+            lastError = "Shut down the running macOS first (Apple menu, Shut Down)."
+            return
+        }
+        guard !mac.isExternal else {
+            lastError = "Move the Mac to the iPad's own storage before updating macOS."
+            return
+        }
+        guard !InstantResume.hasSave(for: mac) else {
+            lastError = "This Mac is paused. Start it and choose Shut Down from the Apple menu first."
+            return
+        }
+        guard var changed = all.first(where: { $0.id == mac.id }),
+              MachineStorageSafety.isOwnedMachineDirectory(mac.directory, within: Self.root, matchingECID: mac.ecid) else {
+            lastError = "Could not verify the files of \"\(mac.name)\"."
+            return
+        }
+        do {
+            try work(mac.directory)
+            changed.updating = updating
+            update(changed)
+            HengeLog.log("machines", "\(mac.name): \(updating == true ? "ready for a macOS update" : "update mode ended")")
+            onComplete(changed)
+        } catch {
+            lastError = error.localizedDescription
+            HengeLog.log("machines", "update of \(mac.name): \(error.localizedDescription)")
+        }
+    }
+
     /// Expands an existing Mac's virtual disk (`disk.img`) up to 512 GB, relocates any trailing
     /// `Apple_APFS_Recovery` partition to the new end of the disk, and updates both GPT tables.
     func expandDisk(_ mac: VirtualMac, toGB targetGB: Int, onComplete: @escaping (VirtualMac) -> Void = { _ in }) {
         guard !Self.isVMRunning && !isBusy else {
             lastError = "Shut down the running macOS and wait for current operations to finish before resizing the disk."
+            return
+        }
+        guard mac.updating != true else {
+            lastError = "Finish or undo the macOS update first."
             return
         }
         let safeGB = min(max(64, targetGB), 512)
@@ -1053,6 +1103,10 @@ final class Machines: ObservableObject {
 
     func moveStorage(_ mac: VirtualMac, toExternal: Bool, onComplete: @escaping (VirtualMac) -> Void = { _ in }) {
         guard !Self.isVMRunning && !isBusy else { return }
+        guard mac.updating != true else {
+            lastError = "Finish or undo the macOS update first."
+            return
+        }
         moving = mac.name
         moved = 0
         lastError = nil

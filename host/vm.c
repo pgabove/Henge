@@ -288,13 +288,13 @@ int hv_vm_create(const HvVmConfig *c, char *err, size_t errlen) {
     if (c->has_mac_en0) memcpy(mac, c->mac_en0, 6);
     else hv_platform_mac_from_ecid(c->ecid, mac);
     HvPlatformId id;
-    hv_platform_from_ecid(&id, c->ecid, mac, c->serial);
-    if (c->model && *c->model) hv_platform_model(&id, c->model);
-    if (c->product_name && *c->product_name)
+    hv_platform_from_ecid(&id, c->ecid, mac, c->plain ? NULL : c->serial);
+    if (!c->plain && c->model && *c->model) hv_platform_model(&id, c->model);
+    if (!c->plain && c->product_name && *c->product_name)
         snprintf(id.product_name, sizeof id.product_name, "%s", c->product_name);
-    if (c->soc_name && *c->soc_name)
+    if (!c->plain && c->soc_name && *c->soc_name)
         snprintf(id.soc_name, sizeof id.soc_name, "%s", c->soc_name);
-    if (c->mlb && hv_platform_mlb_valid(c->mlb) && strncmp(c->mlb, id.serial, 5) == 0)
+    if (!c->plain && c->mlb && hv_platform_mlb_valid(c->mlb) && strncmp(c->mlb, id.serial, 5) == 0)
         snprintf(id.mlb, sizeof id.mlb, "%s", c->mlb);
     HvCfgParams cfg = {.nr_cpus = (uint32_t)ncpus, .ecid = c->ecid, .seed = c->seed,
                        .serial = id.serial, .model = id.model, .soc_name = id.soc_name, .mlb = id.mlb};
@@ -318,8 +318,9 @@ int hv_vm_create(const HvVmConfig *c, char *err, size_t errlen) {
         return fail(err, errlen, "Cannot build the machine (not enough memory for the guest's RAM?).");
     if (hv_vmapple_load_rom(&board, c->rom) != 0) return fail(err, errlen, "Cannot read the ROM (AVPBooter.vmapple2.bin).");
     hv_vmapple_reset_cpu(&board);
-    hv_legacy_vmm_configure(&m);
-    int stock_boot = c->installer || c->recovery; /* Recovery (Startup Security Utility, csrutil) must see authentic VM hardware, as the installer does */
+    if (c->plain) m.compat_match = NULL;
+    else hv_legacy_vmm_configure(&m);
+    int stock_boot = c->installer || c->recovery || c->plain; /* Recovery (Startup Security Utility, csrutil) must see authentic VM hardware, as the installer does */
     /* Nor is there a boot loader to watch in a saved Mac that goes on: the scan would read, and could write, the memory
        of a running macOS while it is being put back. Its kernel has had its tree since it booted. */
     int no_scan = stock_boot || c->resuming;
