@@ -23,6 +23,9 @@ NAMES = ("stat pgrep launchctl defaults systemsetup notifyutil PlistBuddy sysctl
          "date csrutil dscl").split()
 
 
+TCC = "Library/Application Support/com.apple.TCC/TCC.db"  # there: whoever asks has Full Disk Access
+
+
 # ---- the stand-ins: this file under another name ----
 
 def stand_in(name, args):
@@ -93,6 +96,11 @@ def stand_in(name, args):
         if args[0] == "-currentHost":
             args = ["byhost:" + a if i == 1 else a for i, a in enumerate(args[1:])]
         verb, domain, key = args[0], args[1], args[2] if len(args) > 2 else None
+        if verb != "read" and domain == "byhost:com.apple.locationd":
+            in_session, access = os.environ.get("FAKE_SESSION") == "205", os.path.exists(path(TCC))
+            if not (access and not in_session or in_session and load("refuse", "") != "the session"):
+                sys.stderr.write("Could not write domain com.apple.locationd; exiting\n")
+                return 1
         have = store.setdefault(domain, {})
         if verb == "read" and key is None:
             if not have:
@@ -144,6 +152,7 @@ def stand_in(name, args):
         jobs = load("jobs", {})  # domain/label -> program
         verb = args[0]
         if verb == "asuser":
+            os.environ["FAKE_SESSION"] = args[1]
             os.execvp(args[2], args[2:])
         if verb == "bootstrap":
             with open(args[2], "rb") as f:
@@ -550,7 +559,14 @@ def taken_out(m):
     m.defaults("byhost:com.apple.locationd", **before)
     m.tell("allow 1")
     m.until("on", lambda: m.status().get("location") == "set")
-    m.defaults("byhost:com.apple.locationd", LocationServicesEnabled=0)  # in System Settings
+    m.defaults("byhost:com.apple.locationd", LocationServicesEnabled=0)  # in System Settings, and then the iPad moves
+    m.tell("location 41.85 -87.65 20")
+    m.until("stays off", lambda: m.status().get("location") == "off in System Settings")
+    assert m.defaults("byhost:com.apple.locationd")["LocationServicesEnabled"] == 0
+    m.defaults("byhost:com.apple.locationd", LocationServicesEnabled=1)
+    m.tell("location 40.7128 -74.006 20")
+    m.until("on again", lambda: m.status().get("location") == "set")
+    m.defaults("byhost:com.apple.locationd", LocationServicesEnabled=0)
     m.tell("updates keep")
     m.until("as they were", lambda: m.status().get("updates") == "as macOS has them")
     m.until("stays off", lambda: m.status().get("location") == "off in System Settings")
@@ -574,12 +590,23 @@ def refusals(m):
     m.host_up("zone Mars/Olympus", "location 1 2 3")
     m.start()
     m.touch_says("PASS")
-    m.until("says so", lambda: m.status().get("location") == "macOS did not take it")
+    m.until("says so", lambda: m.status().get("location") == "needs Full Disk Access")
     s = m.status()
     assert s["setup"] == "problem with timezone location" and s["timezone"] == "America/Los_Angeles, because macOS did not take Mars/Olympus"
     n = len(m.calls("defaults -currentHost write"))
     time.sleep(8)
     assert len(m.calls("defaults -currentHost write")) == n and not m.calls("killall")
+    # The command in Terminal says what to do, and with that done it works.
+    code, out = m.run([m.path(DIR + "idream-setup.sh")])
+    assert "Privacy & Security > Full Disk Access" in out and "RESULT: PARTLY DONE, problem with timezone location." in out, out
+    m.stop()
+    os.makedirs(os.path.dirname(m.path(TCC)))
+    m.write(TCC, "SQLite")
+    code, out = m.run([m.path(DIR + "idream-setup.sh")])
+    assert "location: macOS did not take it" in out and "Full Disk Access" not in out, out
+    m.write("refuse", json.dumps("the session"))
+    code, out = m.run([m.path(DIR + "idream-setup.sh")])
+    assert "location: set" in out and m.defaults("byhost:com.apple.locationd")["SimulatedLocationLongitude"] == "2.00000000", out
     m.host_down()
     m.stop()
     m.shell = None
