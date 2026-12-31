@@ -1041,10 +1041,8 @@ struct SessionView: View {
         henge_vm_set_plain(configuredMac.updating == true ? 1 : 0)
         setupReport = nil
         touchTied = false
-        // Also on a Mac where it never worked: native touch may still be on from another one.
-        let waits = configuredMac.setsItselfUp == true || !nativeTouchWorked(on: configuredMac)
-        letTouchWait(waits)
-        if waits { unsetenv("HV_TS_MODE") } // set by EngineTuning.apply for native touch; followSetup turns it on
+        letTouchWait(true) // on every Mac: native touch may still be on from another one, and nobody is logged in yet
+        unsetenv("HV_TS_MODE") // set by EngineTuning.apply for native touch; followSetup turns it on
         if configuredMac.updating == true { HengeLog.log("session", "ready for a macOS update: starting as a plain virtual Mac") }
         HengeLog.log(
             "session",
@@ -1094,7 +1092,7 @@ struct SessionView: View {
                                  InstantResume.file(for: configuredMac).path, InstantResume.ident(for: configuredMac, ramMB: ram, cpus: bootCPUCount), &buffer, buffer.count)
             if rc == 0 {
                 HengeLog.log("resume", String(format: "resumed in %.1f s", Date().timeIntervalSince(t0)))
-                if waits && nativeTouchWorked(on: configuredMac) { // it goes on where it was, until its setup says otherwise
+                if nativeTouchWorked(on: configuredMac) { // it goes on where it was, until its setup says otherwise
                     touchTied = true
                     letTouchWait(false)
                     henge_vm_ts_force_touch(nativeTouch ? 1 : 0)
@@ -1232,7 +1230,7 @@ struct SessionView: View {
         setupReport = now
         HengeLog.log("setup", now.rows.map { "\($0.name): \($0.value)" }.joined(separator: "; "))
         let current = runningMac ?? mac
-        if current.setsItselfUp != true { // set up with the command: from now on it does it at every start, like a new one
+        if current.setsItselfUp != true { // set up with the command: from now on it does so at every start, like a new one
             runningMac?.setsItselfUp = true
             if var listed = Machines.shared.all.first(where: { $0.id == current.id }) {
                 listed.setsItselfUp = true

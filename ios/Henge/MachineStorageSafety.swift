@@ -84,7 +84,7 @@ enum MachineStorageSafety {
         "machine.json", "installed", ".installing", "preview.jpg",
         "resume.hsnap", "resume.hsnap.part", "restore",
         "disk.before-update.img", "auxiliary.before-update.bin", // MacUpdate.swift
-        "disk.img.apfs-undo", // host/apfs_add.c, only after an interruption
+        "disk.img.apfs-undo", "disk.img.apfs-undo.tmp", // host/apfs_add.c, only after an interruption
         "disk.img.going-back", "auxiliary.bin.going-back"
     ]
 
