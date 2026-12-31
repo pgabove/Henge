@@ -25,6 +25,12 @@ enum MacSetup {
         return henge_disk_recover_setup(disk.path, &why, why.count) == 0 ? nil : String(cString: why)
     }
 
+    /// The same before anything else is done with the Mac's disk: a copy of a half written one would have no undo file.
+    static func makeWhole(disk: URL) throws {
+        guard let why = recover(disk: disk) else { return }
+        throw NSError(domain: "Henge", code: 1, userInfo: [NSLocalizedDescriptionKey: L10n.format("The Mac's disk could not be put back in order after an interrupted change, so nothing was done with it: %@", why)])
+    }
+
     /// What the running Mac said last, and nil as long as it has said nothing.
     static func report() -> Report? {
         guard let text = henge_share_setup_status() else { return nil }
