@@ -113,6 +113,15 @@ small helper that runs inside macOS as a LaunchAgent, mounts the folder at `~/He
 follows the clipboard. The app types the set up command but never presses Return: it can't
 see what has the keyboard on the Mac.
 
+A new Mac needs no command at all. Before its first start the app puts two files on its Data
+volume, `/Library/LaunchDaemons/com.idream.setup.plist` and macOS's switch for a touchscreen
+that Apple didn't build in (both in `share.c`). The LaunchDaemon fetches `tools/idream-setup.sh`
+from `/.idream/setup` at every start and runs it as root: it sets the iPad's time zone, turns
+macOS's own updates off, installs the helper for every user and `tools/native-touch.sh`, and
+gives macOS the iPad's position. It goes by `/.idream/settings`, waits for changes on
+`/.idream/location?settings=N&from=LAT,LON&wait=300`, and reports to `/.idream/setup-status`.
+For a Mac that exists already, `curl -fsS http://10.0.2.4/.idream/setup | sudo sh` does the same.
+
 ## Installing macOS (no Mac needed)
 
 `hengevm --install IPSW` (and the iOS app's Install macOS) install macOS on a
