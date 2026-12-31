@@ -61,11 +61,12 @@ struct SessionView: View {
     @State private var zoomFollowing: Task<Void, Never>?
     @State private var helperRunning = false
     @State private var helperOutdated = false
-    /// What the Mac's own setup says (MacSetup.swift), and whether native touch waits for it: on a Mac that sets itself
-    /// up, macOS takes fingers only once someone is logged in and the setup has tied the touchscreen to the screen.
-    /// Until then they are the pointer, or Setup Assistant and the login window could not be used.
+    /// What the Mac's own setup says (MacSetup.swift), and whether native touch waits for it: macOS takes fingers only
+    /// while someone is logged in and the setup has tied the touchscreen to the screen (touchTied). Until then they are
+    /// the pointer, or Setup Assistant and the login window could not be used.
     @State private var setupReport: MacSetup.Report?
     @State private var touchWaits = false
+    @State private var touchTied = false
     @State private var shown = CGSize(width: 0.5, height: 0.5) // how much of the Mac's screen the zoomed view shows
     @Environment(\.scenePhase) private var scenePhase
 
@@ -782,13 +783,9 @@ struct SessionView: View {
                 }
                 if henge_vm_ts_mode() != 0 {
                     Section(L10n.text("macOS Touchscreen (Experimental)")) {
-                        Toggle(L10n.text("Native Touch (Touchscreen MacBook Pro Style)"), isOn: $nativeTouch)
-                            .onChange(of: nativeTouch) { on in
-                                if !touchWaits { henge_vm_ts_force_touch(on ? 1 : 0) }
-                                HengeLog.log("input", "native touch \(on ? "on" : "off")\(touchWaits ? ", waiting for the Mac's setup" : "")")
-                            }
+                        Toggle(L10n.text("Native Touch (Touchscreen MacBook Pro Style)"), isOn: nativeTouchSwitch)
                         Text(touchWaits
-                             ? L10n.text("Fingers move the pointer until someone is logged in to macOS and its touchscreen is ready. Then they go to macOS as real touches.")
+                             ? L10n.text("Fingers move the pointer until someone is logged in to macOS and its touchscreen is ready. Turn this on to send them to macOS as real touches now.")
                              : L10n.text("On: fingers go to macOS as real touches. If touches do nothing, tap four fingers for the toolbar and turn this off here. Applies at once."))
                             .font(.footnote).foregroundStyle(.secondary)
                     }
@@ -830,7 +827,7 @@ struct SessionView: View {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(copiedTerminalTag == "touch" ? L10n.text("Copied: Set Up Native Touch") : L10n.text("Set Up Native Touch"))
                                     .font(.system(size: 15, weight: .medium))
-                                Text(L10n.text("Ties iDream's touchscreen to the Mac's screen, with macOS's own tools. Paste in Terminal and press Return."))
+                                Text(L10n.text("Ties iDream's touchscreen to the Mac's screen, with macOS's own tools. Paste in Terminal and press Return, then turn on Native Touch above."))
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
                             }
@@ -982,7 +979,8 @@ struct SessionView: View {
         zoomCentre = CGPoint(x: 0.5, y: 0.5)
         map = nil
         showWallpaperTip = false
-        while henge_vm_state() == 3 && !Task.isCancelled {
+        // A Mac that was just installed is in the list while its disk is still written to (Installer.start).
+        while (henge_vm_state() == 3 || Installer.shared.finishing == mac.id) && !Task.isCancelled {
             try? await Task.sleep(nanoseconds: 100_000_000)
         }
         guard !Task.isCancelled else { return }
@@ -1042,9 +1040,11 @@ struct SessionView: View {
         )
         henge_vm_set_plain(configuredMac.updating == true ? 1 : 0)
         setupReport = nil
-        touchWaits = configuredMac.setsItselfUp == true
-        MacSetup.touchWaits = touchWaits
-        if touchWaits { unsetenv("HV_TS_MODE") } // set by EngineTuning.apply for native touch; followSetup turns it on
+        touchTied = false
+        // Also on a Mac where it never worked: native touch may still be on from another one.
+        let waits = configuredMac.setsItselfUp == true || !nativeTouchWorked(on: configuredMac)
+        letTouchWait(waits)
+        if waits { unsetenv("HV_TS_MODE") } // set by EngineTuning.apply for native touch; followSetup turns it on
         if configuredMac.updating == true { HengeLog.log("session", "ready for a macOS update: starting as a plain virtual Mac") }
         HengeLog.log(
             "session",
@@ -1094,9 +1094,9 @@ struct SessionView: View {
                                  InstantResume.file(for: configuredMac).path, InstantResume.ident(for: configuredMac, ramMB: ram, cpus: bootCPUCount), &buffer, buffer.count)
             if rc == 0 {
                 HengeLog.log("resume", String(format: "resumed in %.1f s", Date().timeIntervalSince(t0)))
-                if touchWaits && nativeTouchWorked(on: configuredMac) { // it goes on where it was
-                    touchWaits = false
-                    MacSetup.touchWaits = false
+                if waits && nativeTouchWorked(on: configuredMac) { // it goes on where it was, until its setup says otherwise
+                    touchTied = true
+                    letTouchWait(false)
                     henge_vm_ts_force_touch(nativeTouch ? 1 : 0)
                 }
             } else {
@@ -1197,25 +1197,63 @@ struct SessionView: View {
         (UserDefaults.standard.stringArray(forKey: EngineTuning.nativeTouchSeenKey) ?? []).contains(mac.id.uuidString)
     }
 
+    private func rememberNativeTouch(on mac: VirtualMac) {
+        guard !nativeTouchWorked(on: mac) else { return }
+        let seen = UserDefaults.standard.stringArray(forKey: EngineTuning.nativeTouchSeenKey) ?? []
+        UserDefaults.standard.set(seen + [mac.id.uuidString], forKey: EngineTuning.nativeTouchSeenKey)
+    }
+
+    private func letTouchWait(_ waits: Bool) {
+        touchWaits = waits
+        MacSetup.touchWaits = waits
+    }
+
+    /// Off for as long as fingers are the pointer. Turned on by hand it counts at once, whatever the setup says or has
+    /// not said yet, or a Mac whose setup never says PASS could not have it.
+    private var nativeTouchSwitch: Binding<Bool> {
+        Binding(
+            get: { nativeTouch && !touchWaits },
+            set: { on in
+                nativeTouch = on
+                if on { rememberNativeTouch(on: runningMac ?? mac) }
+                touchTied = setupReport?.touchWorks(known: true) == true
+                letTouchWait(false)
+                henge_vm_ts_force_touch(on ? 1 : 0)
+                HengeLog.log("input", "native touch \(on ? "on" : "off")")
+            }
+        )
+    }
+
     /// What the setup inside macOS says, into Details and the log. The first time that native touch works on a Mac it is
-    /// switched on for it; after that it is as the person has it.
+    /// switched on for it; after that it is as the person has it. When someone logs out of macOS, fingers are the pointer
+    /// again: the login window takes no touches from a touchscreen that isn't tied to its screen.
     private func followSetup() {
         guard let now = MacSetup.report(), now != setupReport else { return }
         setupReport = now
         HengeLog.log("setup", now.rows.map { "\($0.name): \($0.value)" }.joined(separator: "; "))
-        guard now.touchWorks else { return }
         let current = runningMac ?? mac
-        if !nativeTouchWorked(on: current) {
-            let seen = UserDefaults.standard.stringArray(forKey: EngineTuning.nativeTouchSeenKey) ?? []
-            UserDefaults.standard.set(seen + [current.id.uuidString], forKey: EngineTuning.nativeTouchSeenKey)
-            nativeTouch = true
-            henge_vm_ts_force_touch(1)
-            HengeLog.log("input", "native touch works on this Mac: on")
-        } else if touchWaits {
-            henge_vm_ts_force_touch(nativeTouch ? 1 : 0)
+        if current.setsItselfUp != true { // set up with the command: from now on it does it at every start, like a new one
+            runningMac?.setsItselfUp = true
+            if var listed = Machines.shared.all.first(where: { $0.id == current.id }) {
+                listed.setsItselfUp = true
+                Machines.shared.update(listed)
+            }
         }
-        touchWaits = false
-        MacSetup.touchWaits = false
+        let known = nativeTouchWorked(on: current)
+        if now.touchWorks(known: known) {
+            touchTied = true
+            guard touchWaits || !known else { return }
+            let on = known ? nativeTouch : true
+            rememberNativeTouch(on: current)
+            nativeTouch = on
+            letTouchWait(false)
+            henge_vm_ts_force_touch(on ? 1 : 0)
+            HengeLog.log("input", "native touch works on this Mac: \(on ? "on" : "off, as chosen")")
+        } else if touchTied {
+            touchTied = false
+            letTouchWait(true)
+            HengeLog.log("input", "native touch waits: fingers are the pointer")
+        }
     }
 
     private func stopTapped() {
