@@ -98,3 +98,61 @@ for o,t,nb,N,cnt,op in found[:4]:
             for tag,y in zip(('yes','no'),struct.unpack_from('<HH',node(x),4)):
                 n=node(y); line.append('%s-> %d %s'%(tag,y,'end action '+n[2:].hex() if n[0] else 'test %d %s'%(n[1],lit(struct.unpack_from('<H',n,2)[0]) or n[2:4].hex())))
             print('   ',x,*line)
+
+print('\n===== the rules in question, followed test by test')
+o,t,nb,N,cnt,op=found[0]
+def raw(a,n=140): return b[nb+8*cnt+8*a:nb+8*cnt+8*a+n]
+def show(s): return ''.join(chr(c) if 32<=c<127 else '.' for c in s)
+OPS=names[:N]; print('names with storage/preference:',[n for n in names if 'storage' in n or 'preference' in n])
+def txt(n):
+    f,a,m,u=n[1],*struct.unpack_from('<HHH',n,2); return 'test %d %s'%(f,lit(a) or hex(a))
+for name in ('signal','boot-arg-set'):
+    g=reach(op[OPS.index(name)])
+    print('--',name); [print('   ',x,g[x].hex(),'' if g[x][0] else txt(g[x])) for x in sorted(g)]
+print('-- the signal rule\'s test 53, raw text:',show(raw(0xebf,(0xecd-0xebf)*8)))
+print('kinds of end:',collections.Counter(node(x).hex()[:8] for x in range(cnt) if node(x)[0]==1))
+# who is asked about a path under /private/var/db/locationd
+NONE=set()
+CFPREFSD={'com.apple.private.security.storage.CoreRoutine','com.apple.private.security.storage.preferences'}
+LOCATIOND={'com.apple.private.security.storage.locationd','com.apple.private.security.storage.containers','com.apple.private.security.daemon-container','com.apple.security.system-container'}
+def run(name,cls,ents,sip43):
+    x=op[OPS.index(name)]; tr=[]; k=0
+    while k<4000:
+        k+=1; n=node(x)
+        if n[0]: return n,tr
+        f,a,m,u=n[1],*struct.unpack_from('<HHH',n,2); s=lit(a)
+        if f==58: r=(s==cls)
+        elif f==87: r=s in ents
+        elif f==43: r=sip43
+        else: r=False
+        tr.append((x,f,s or hex(a),r)); x=m if r else u
+    return None,tr
+for name in ('file-read-data','file-write-data','file-write-create','file-write-unlink','file-write-owner','user-preference-read','user-preference-write'):
+    if name not in OPS: continue
+    for who,ents in (('no entitlement',NONE),('cfprefsd',CFPREFSD),('locationd',LOCATIOND)):
+        for cls in ('locationd','locationd-private',None):
+            for s43 in (False,True):
+                n,tr=run(name,cls,ents,s43)
+                yes=[('%d:%s'%(f,s)) for x,f,s,r in tr if r]
+                print('%-22s %-14s class %-17s test43=%d -> %s after %d tests; true: %s; last: %s'%(name,who,cls,s43,n.hex() if n else '?',len(tr),yes[-4:],[('%d:%s'%(f,s))[:60] for x,f,s,r in tr[-4:]]))
+print('-- what follows the storage-class test for locationd when nobody holds the entitlement (file-write-data)')
+x=op[OPS.index('file-write-data')]
+st=[y for y in reach(x) if node(y)[1]==58 and node(y)[0]==0 and lit(struct.unpack_from('<H',node(y),2)[0])=='locationd']
+for s0 in st[:2]:
+    y=struct.unpack_from('<H',node(s0),4)[0]
+    for _ in range(14):
+        n=node(y); print('    ',y,n.hex(),'END' if n[0] else txt(n)); 
+        if n[0]: break
+        y=struct.unpack_from('<H',n,6)[0]
+print('-- how a path gets the class')
+for i,nm in enumerate(names):
+    if 'storage-class' in nm and i<N:
+        g=reach(op[i]); print(nm,'nodes',len(g),'ends',collections.Counter(n.hex() for n in g.values() if n[0]).most_common(4))
+        ends={x for x,n in g.items() if n[0] and any((lit(v) or '').startswith('locationd') for v in struct.unpack_from('<HHH',n,2))}
+        print('ends for locationd',[(e,node(e).hex(),[lit(v) for v in struct.unpack_from('<HHH',node(e),2)]) for e in ends])
+        for e in ends:
+            for x,n in g.items():
+                if n[0]==0 and e in struct.unpack_from('<HH',n,4):
+                    a=struct.unpack_from('<H',n,2)[0]; print('   ',x,'->',e,'test',n[1],'arg',hex(a),'text',show(raw(a,96)))
+i=b.find(b'db/locationd',places[0]-4); print('around db/locationd:',show(b[i-120:i+140]))
+print('text offset units:',hex((i-(nb+8*cnt))//8))
