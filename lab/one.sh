@@ -11,7 +11,7 @@ mnt() { mount -t apfs -o nobrowse,owners "/dev/$V" "$W/m" 2>"$W/mount.err"; }
 out() { echo "$1 $N $2"; [ "$1" = OK ] || { cat "$W"/*.odd "$W"/mount.err "$W/add.txt" 2>/dev/null | head -20; }; umount "$W/m" 2>/dev/null; rm -rf "/tmp/lab/$N"; exit; }
 BSZ=; [ "$(dd if="$I" bs=4096 skip=1 count=1 2>/dev/null | head -c 8)" = "EFI PART" ] && BSZ=4096
 cp -c "$I" "$W/a.img" || cp "$I" "$W/a.img"
-at "$W/a.img" || out SKIP "no Data volume attached"
+at "$W/a.img" || { [ -n "$SHOW" ] && { echo "$N: disk $D"; hdiutil attach -nomount -imagekey diskimage-class=CRawDiskImage ${BSZ:+-blocksize $BSZ} "$W/a.img" 2>&1; diskutil list $D 2>&1; fsck_apfs -n "$W/a.img" 2>&1 | head -20; }; de; out SKIP "no Data volume attached"; }
 PRE=clean; fs pre || PRE="odd($(head -1 "$W/pre.odd" | cut -c1-90))"
 if [ "$3" = mount ]; then mnt && { python3 "$L/manifest.py" "$W/m" > "$W/man1"; umount "$W/m"; }; fi
 de; [ "$3" = mount ] && cp -c "$I" "$W/a.img" 2>/dev/null

@@ -11,6 +11,7 @@ clang -std=c11 -Wall -Wextra -Werror -O2 -g -DHV_APFS_TEST -I../host ../tests/te
 mkdir -p /tmp/lab /tmp/img; mdutil -a -i off >/dev/null
 echo "=== our own test here"; ./b/test ${UNIT:-40} 1 | tail -6
 
+if [ "$ONLY" != own ]; then
 echo "=== read-only: would it work on this virtual Mac's own Data volume, as macOS left it?"
 for i in 1 2 3 4 5; do sync; O=$(./b/apfs_add_fast -n /dev/disk0 /Library/LaunchDaemons/com.idream.setup.plist=setup.plist /Library/Preferences/FeatureFlags/Domain/backboardd.plist=ff.plist); echo "$O"
   k=$(echo "$O" | sed -n 's/.*(block \([0-9]*\)).*/\1/p'); [ -n "$k" ] && python3 peek.py "$k"; done
@@ -59,7 +60,9 @@ ls /tmp/img/*-*.img | while read -r i; do echo "$i"; done | xargs -P ${PAR:-4} -
 grep -v "^OK" all.txt | head -60; cut -d' ' -f1 all.txt | grep "^OK\|^BAD\|^REF\|^SKIP" | sort | uniq -c
 grep "^OK" all.txt | sed 's/^OK [^ ]* //; s/([0-9]* records, [0-9]* blocks written/(/' | sort | uniq -c | sort -rn | head -40
 grep "^BAD" all.txt | awk '{print $2}' | head -${SEND:-0} | while read -r n; do echo "BEGIN64 $n"; gzip -9 -c "/tmp/img/$n.img" | base64 -b 4000 | head -c 3000000; echo; echo "END64 $n"; done
+fi
 echo "=== disks from our own test's maker, to see what Apple says of them"
-mkdir -p /tmp/own; for s in $(seq 1 ${OWN:-10}); do ./b/test --make /tmp/own/own-$s.img $s >/dev/null; done
+mkdir -p /tmp/own; for s in 1 2; do ./b/test --make /tmp/own/own-$s.img $s; done; SHOW=1 bash ./one.sh /tmp/own/own-1.img own-1 mount; SHOW=1 bash ./one.sh /tmp/own/own-2.img own-2 mount
+for s in $(seq 1 ${OWN:-10}); do ./b/test --make /tmp/own/own-$s.img $s >/dev/null; done
 ls /tmp/own/*.img | xargs -P 3 -I{} bash -c 'al 240 bash ./one.sh "$1" "$(basename "$1" .img)" mount' _ {} | sort | uniq -c | sort -rn | head -60
 exit 0
