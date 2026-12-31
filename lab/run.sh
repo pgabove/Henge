@@ -1,46 +1,57 @@
 #!/bin/bash
-# Makes small APFS disks the way a restored Mac's is laid out, with our own made-up files only.
-cd "$(dirname "$0")"; mkdir -p out
-sw_vers; exec 2>&1
-echo "=== how this Mac's own Data volume is laid out (structure only)"
-sudo python3 -I ad.py /dev/disk0 -s | cut -c1-900
-sudo python3 -I ad.py -live /dev/disk0 /Library /Library/LaunchDaemons /Library/LaunchDaemons/change_hostname.plist /Library/Preferences /private /private/var/db
-echo "=== decmpfs plist and launchd"
-clang -o mkdec mkdec.c || exit 1
-cat > d.plist <<'P'
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0"><dict><key>Label</key><string>com.idream.labcheck</string>
-<key>ProgramArguments</key><array><string>/bin/sh</string><string>-c</string><string>date > /tmp/labcheck.txt; id >> /tmp/labcheck.txt</string></array>
-<key>RunAtLoad</key><true/></dict></plist>
-P
-F=/Library/LaunchDaemons/com.idream.labcheck.plist
-sudo ./mkdec d.plist $F; ls -lO $F; cmp d.plist $F && echo same; plutil -lint $F
-sudo launchctl bootstrap system $F; echo "bootstrap rc $?"; sleep 2; cat /tmp/labcheck.txt; sudo launchctl print system/com.idream.labcheck | head -12
-echo "=== sample disks"
-newfs_apfs 2>&1 | head -30
-truncate -s 100m one.img
-D=$(hdiutil attach -nomount -imagekey diskimage-class=CRawDiskImage one.img 2>/dev/null | head -1 | awk '{print $1}')
-sudo diskutil partitionDisk "$D" GPT APFS A 30m APFS DataV R | tail -2
-C=$(diskutil list "$D" | awk '/Apple_APFS/{print $4}' | sed -n 2p); V=${C}s1
-sudo diskutil apfs chrole $V D; diskutil apfs list "$C" | grep -i role
-M=$(diskutil info "$V" | awk -F': *' '/Mount Point/{print $2}'); sudo diskutil enableOwnership "$V"; echo "vol $V at $M"
-sudo mkdir -p "$M/Library/LaunchDaemons" "$M/Library/Preferences"; sudo chown -R root:wheel "$M/Library"
-printf '<plist>small test file with some content that is our own %s</plist>\n' "$(seq 1 60)" > t.plist
-sudo cp -X t.plist "$M/Library/LaunchDaemons/plain.plist"
-sudo ditto --hfsCompression t.plist "$M/Library/LaunchDaemons/comp.plist"
-sudo ./mkdec t.plist "$M/Library/LaunchDaemons/dec.plist"
-sudo touch "$M/Library/empty"; sudo ln -s /etc "$M/Library/lnk"
-sudo bash -c "for i in \$(seq 1 200); do echo \$i > '$M/Library/Preferences/f'\$i.txt; done"
-ls -lO "$M/Library/LaunchDaemons"
-sync; sleep 1; cp one.img one-mounted.img
-sudo diskutil unmount "$V"; sudo fsck_apfs -n "/dev/r$V"; echo "rc $?"; sudo fsck_apfs -n "/dev/r$C"; echo "rc $?"
-hdiutil detach "$D"
-python3 -I ad.py one.img -t -n | cut -c1-600 | head -150
-cp one.img two.img
-D=$(hdiutil attach -nomount -imagekey diskimage-class=CRawDiskImage two.img 2>/dev/null | head -1 | awk '{print $1}')
-C=$(diskutil list "$D" | awk '/Apple_APFS/{print $4}' | sed -n 2p); V=${C}s1
-sudo diskutil mount $V; M=$(diskutil info "$V" | awk -F': *' '/Mount Point/{print $2}'); sudo diskutil enableOwnership "$V"
-sudo mkdir -p "$M/Library/Preferences/FeatureFlags/Domain"; sudo diskutil unmount $V; hdiutil detach "$D"
-for i in one one-mounted two; do echo "BEGIN64 $i"; gzip -9 -c $i.img | base64 -b 4000; echo "END64 $i"; done
+# Lab: host/apfs_add.c against Apple's own APFS, on disks Apple's tools made and our own made-up files fill.
+cd "$(dirname "$0")"; L="$PWD"; mkdir -p b
+[ "$(id -u)" = 0 ] || exec sudo bash "$L/run.sh"
+exec 2>&1; . ./params; sw_vers | tr '\n' ' '; echo; fsck_apfs -v 2>&1 | head -2
+clang -std=c11 -Wall -Wextra -Werror -O1 -g -fsanitize=address,undefined -DHV_APFS_TEST -I../host ../tools/apfs_add_main.c ../host/apfs_add.c -o b/apfs_add || exit 1
+clang -std=c11 -Wall -Wextra -Werror -O2 -g -DHV_APFS_TEST -I../host ../tools/apfs_add_main.c ../host/apfs_add.c -o b/apfs_add_fast || exit 1
+clang -std=c11 -Wall -Wextra -Werror -O2 -g -DHV_APFS_TEST -I../host ../tests/test_apfs_add.c ../host/apfs_add.c -o b/test || exit 1
+mkdir -p /tmp/lab /tmp/img; mdutil -a -i off >/dev/null
+echo "=== our own test here"; ./b/test ${UNIT:-40} 1 | tail -6
+
+echo "=== read-only: would it work on this virtual Mac's own Data volume, as macOS left it?"
+for i in 1 2 3; do sync; time ./b/apfs_add_fast -n /dev/disk0 /Library/LaunchDaemons/com.idream.setup.plist=setup.plist /Library/Preferences/FeatureFlags/Domain/backboardd.plist=ff.plist; done 2>&1 | grep -v "^$\|user\|sys"
+
+SEEDDIR=/System/Library/Templates/Data; ls -d $SEEDDIR && du -sh $SEEDDIR | cut -f1
+base() { # name size sector kind seed : a disk with three containers, the middle one holding Data; then copies along its history
+  local n=$1 I=/tmp/img/$1.img D C V M s=$5 k=0
+  truncate -s "$2" "$I"
+  D=$(hdiutil attach -nomount -imagekey diskimage-class=CRawDiskImage -blocksize "$3" "$I" 2>/dev/null | head -1 | awk '{print $1}')
+  [ -n "$D" ] || { echo "base $n: no attach at $3"; return; }
+  diskutil partitionDisk "$D" GPT APFS First 30m APFS Data "$6" APFS Last R >/dev/null || { echo "base $n: no partitions"; return; }
+  C=$(diskutil list "$D" | awk '/Apple_APFS/{for(i=1;i<=NF;i++)if($i=="Container")print $(i+1)}' | sed -n 2p); V=${C}s1
+  if [ "$4" = many ]; then # like a real Mac's: System, Preboot and so on beside Data
+    for r in "Preboot B" "VM V" "Update E"; do set -- $r; diskutil apfs addVolume "$C" APFS "$1" -role "$2" -nomount >/dev/null; done; set -- "$n" x x many
+  fi
+  [ "$4" = sens ] && { diskutil apfs deleteVolume "$V" >/dev/null; diskutil apfs addVolume "$C" "Case-sensitive APFS" Data >/dev/null; V=${C}s1; [ -e /dev/$V ] || V=${C}s2; }
+  diskutil apfs chrole "$V" D >/dev/null; diskutil unmount "$V" >/dev/null
+  M=/tmp/img/m-$n; mkdir -p "$M"; mount -t apfs -o nobrowse,owners "/dev/$V" "$M" || { echo "base $n: no mount"; return; }
+  shot() { sync; k=$((k+1)); cp -c "$I" "/tmp/img/$n-$(printf %03d $k).img"; }
+  case "$4" in
+    empty) shot;;
+    template) ditto "$SEEDDIR" "$M"; shot; rm -rf "$M/Library/LaunchDaemons"; shot;;
+    nodirs) mkdir "$M/Library"; shot;;
+    *) mkdir -p "$M/Library/LaunchDaemons" "$M/Library/Preferences"; chown -R root:wheel "$M/Library"; [ $((s % 3)) = 0 ] && ditto "$SEEDDIR" "$M";;
+  esac
+  for r in $(seq 1 "$ROUNDS"); do python3 churn.py "$M" $((s * 1000 + r)) $((RANDOM % 60 + 5 + (r % 8 == 0 ? 1500 : 0))) "$4"; shot; done
+  sync; umount "$M" || diskutil unmount force "$V" >/dev/null
+  k=998; shot; hdiutil detach "$D" >/dev/null || hdiutil detach -force "$D" >/dev/null
+  echo "base $n ($4, sectors of $3): $(ls /tmp/img/$n-*.img | wc -l | tr -d ' ') disks"
+}
+echo "=== making disks"; date
+while read -r a; do [ -n "$a" ] && base $a & [ $(jobs -r | wc -l) -ge 3 ] && wait -n 2>/dev/null; done < bases; wait; date
+ls /tmp/img/*-*.img | wc -l; df -h /tmp | tail -1
+echo "=== interrupted writes on one of them, at every step"
+I=$(ls /tmp/img/b*-005.img /tmp/img/b*-999.img | head -4); for i in $I; do for n in $(seq 0 40); do
+  cp -c "$i" /tmp/lab/k.img; APFS_DIE_AT=$n ./b/apfs_add /tmp/lab/k.img /Library/LaunchDaemons/com.idream.setup.plist=setup.plist /Library/Preferences/FeatureFlags/Domain/backboardd.plist=ff.plist >/dev/null; r=$?
+  [ $r = 0 ] && { echo "$(basename $i): complete after $n steps"; break; }; [ $r = 9 ] || echo "BAD kill rc $r"
+  ./b/apfs_add -r /tmp/lab/k.img >/dev/null || echo "BAD recover"; cmp "$i" /tmp/lab/k.img || echo "BAD: not the same after step $n"; done; done; rm -f /tmp/lab/k.img*
+echo "=== every disk: fsck, add, fsck, mount, compare, use, fsck"; date
+ls /tmp/img/*-*.img | while read -r i; do echo "$i"; done | xargs -P ${PAR:-4} -I{} bash -c 'bash ./one.sh "$1" "$(basename "$1" .img)" mount' _ {} > all.txt; date
+grep -v "^OK" all.txt | head -60; cut -d' ' -f1 all.txt | grep "^OK\|^BAD\|^REF\|^SKIP" | sort | uniq -c
+grep "^OK" all.txt | sed 's/^OK [^ ]* //; s/([0-9]* records, [0-9]* blocks written/(/' | sort | uniq -c | sort -rn | head -40
+grep "BAD" all.txt | awk '{print $2}' | head -2 | while read -r n; do echo "BEGIN64 $n"; gzip -9 -c "/tmp/img/$n.img" | base64 -b 4000 | head -c 3000000; echo; echo "END64 $n"; done
+echo "=== disks from our own test's maker, to see what Apple says of them"
+mkdir -p /tmp/own; for s in $(seq 1 ${OWN:-10}); do ./b/test --make /tmp/own/own-$s.img $s >/dev/null; done
+ls /tmp/own/*.img | xargs -P 3 -I{} bash -c 'bash ./one.sh "$1" "$(basename "$1" .img)" mount' _ {} | sort | uniq -c | sort -rn | head -60
 exit 0

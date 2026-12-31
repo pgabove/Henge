@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict><key>Label</key><string>com.idream.setup</string>
+<key>ProgramArguments</key><array><string>/bin/sh</string><string>-c</string><string>
+# A made-up script of about the size the real one has. It only says that it ran.
+for i in 1 2 3 4 5; do
+  test -d /Library/Preferences || sleep 1
+done
+date > /tmp/idream-lab-ran.txt
+id -u >> /tmp/idream-lab-ran.txt
+# padding, so that the file is as long as the real one is going to be: ....................................
+# .......................................................................................................
+# .......................................................................................................
+# .......................................................................................................
+# .......................................................................................................
+</string></array>
+<key>RunAtLoad</key><true/><key>AbandonProcessGroup</key><true/></dict></plist>
