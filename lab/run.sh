@@ -12,7 +12,8 @@ mkdir -p /tmp/lab /tmp/img; mdutil -a -i off >/dev/null
 echo "=== our own test here"; ./b/test ${UNIT:-40} 1 | tail -6
 
 echo "=== read-only: would it work on this virtual Mac's own Data volume, as macOS left it?"
-for i in 1 2 3; do sync; time ./b/apfs_add_fast -n /dev/disk0 /Library/LaunchDaemons/com.idream.setup.plist=setup.plist /Library/Preferences/FeatureFlags/Domain/backboardd.plist=ff.plist; done 2>&1 | grep -v "^$\|^user\|^sys"
+for i in 1 2 3 4 5; do sync; O=$(./b/apfs_add_fast -n /dev/disk0 /Library/LaunchDaemons/com.idream.setup.plist=setup.plist /Library/Preferences/FeatureFlags/Domain/backboardd.plist=ff.plist); echo "$O"
+  k=$(echo "$O" | sed -n 's/.*(block \([0-9]*\)).*/\1/p'); [ -n "$k" ] && python3 peek.py "$k"; done
 
 SEEDDIR=/System/Library/Templates/Data; ls -d $SEEDDIR && du -sh $SEEDDIR | cut -f1
 base() { # name size sector kind seed : a disk with three containers, the middle one holding Data; then copies along its history
