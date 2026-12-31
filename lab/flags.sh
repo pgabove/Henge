@@ -1,6 +1,6 @@
 #!/bin/bash
 # Lab: does macOS's own feature flag reader take the switch from a file stored the way host/apfs_add.c stores it?
-cd "$(dirname "$0")/.."; exec 2>&1; [ "$(id -u)" = 0 ] || exec sudo bash "$0" "$@"; sw_vers | tr '\n' ' '; echo; csrutil status; W=/tmp/fl; mkdir -p $W/m
+cd "$(dirname "$0")/.."; exec 2>&1; [ "$(id -u)" = 0 ] || exec sudo bash "$PWD/lab/flags.sh"; sw_vers | tr '\n' ' '; echo; csrutil status; W=/tmp/fl; mkdir -p $W/m
 clang -std=c11 -O2 -DHV_APFS_TEST -Ihost tools/apfs_add_main.c host/apfs_add.c -o $W/add || exit 1
 make build/test_share_setup 2>&1 | grep -i error; build/test_share_setup flag > $W/ff.plist; build/test_share_setup daemon > $W/setup.plist
 cat > $W/f.c <<'C'
