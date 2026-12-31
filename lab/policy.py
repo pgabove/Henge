@@ -151,3 +151,20 @@ for name in ('user-preference-write','user-preference-read'):
         n=g[x]
         if n[0]==0 and n[1]==28:
             a=struct.unpack_from('<H',n,2)[0]; print(name,x,hex(a),lit(a) or show(raw(a,64)))
+print('\n===== cfprefsd, constrained like any program when SIP is on, writing under /private/var/db/locationd')
+def run2(name,cls,ents,attr,sid):
+    x=op[OPS.index(name)]; hist=[]
+    for _ in range(4000):
+        n=node(x)
+        if n[0]: return n,hist
+        f,a,m,u=n[1],*struct.unpack_from('<HHH',n,2); s=lit(a)
+        if f==58: r=s==cls
+        elif f==87: r=s in ents
+        elif f==43: r=a in attr
+        elif f==51: r=bool(sid) and sid in show(raw(a,72)).split('....0')[0] and a==0x927
+        else: r=False
+        if r: hist.append('%d:%s'%(f,s or hex(a)))
+        x=m if r else u
+for who,e,sid in (('cfprefsd',CF,'cfprefsd'),('a shell, PlistBuddy, cp',set(),'')):
+    for name in ('file-read-data','file-write-data','file-write-create','file-write-unlink','file-write-owner','file-write-mode','file-write-times','file-write-xattr'):
+        n,h=run2(name,'locationd',e,{4,7},sid); print('%-24s %-18s %s'%(who,name,'needs '+lit(struct.unpack_from('<H',n,6)[0]) if n[2:4]==b'\0\x80' else ('refused' if n[1]&1 else 'allowed')),h[-2:])
