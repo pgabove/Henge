@@ -550,6 +550,7 @@ int hv_vm_finish_pause(void) {
     hv_virtio_fs_stop(board.fs);
     if (sound_on) hv_audio_detach(); /* the host's player stops; the stream's state stays in the device */
     hv_pvg_lite_quiesce(board.pvg);
+    hv_virtio_vt_quiesce(board.vt);
     hv_dev_lock(&m);
     int idle = hv_virtio_blk_idle(board.root_blk) && hv_virtio_blk_idle(board.aux_blk) && hv_virtio_fs_idle(board.fs);
     hv_dev_unlock(&m);

@@ -35,6 +35,15 @@ uint64_t hv_pvg_lite_task_objects(HvPvgLite *p, uint32_t task);
 int hv_pvg_lite_old_driver(HvPvgLite *p);
 /* A surface's descriptor (1 KB), or NULL if the mapper has none for it. */
 const uint8_t *hv_pvg_lite_surface(HvPvgLite *p, uint32_t mapping);
+/* For logs: the mapper table's entry for the descriptor page holding this id (~0 if none). */
+uint64_t hv_pvg_lite_mapper_slot(HvPvgLite *p, uint32_t mapping);
+/* The Mac's framework mapper (pvg_mac.m) is about to take a register write: pvg_lite keeps the registers for surface
+   lookups and passes the unmaps on. */
+void hv_pvg_lite_mirror_mapper(HvPvgLite *p, uint64_t off, uint64_t v);
+/* Told of each surface the guest unmaps, besides Metal (on the CPU thread, device lock held): virtio_vt keeps
+   IOSurfaces over surfaces' pages. The guest is answered once fn has returned and may then use the pages for
+   anything, so by then nothing may write to them any more. */
+void hv_pvg_lite_on_unmap(HvPvgLite *p, void (*fn)(void *opaque, uint32_t mapping), void *opaque);
 void hv_pvg_metal_unmap(HvPvgMetal *m, uint32_t mapping);
 void hv_pvg_metal_cursor_moved(HvPvgMetal *m);
 void hv_pvg_metal_set_cursor_style(HvPvgMetal *m, int scale, int sharp);

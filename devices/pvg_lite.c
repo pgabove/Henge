@@ -91,6 +91,8 @@ struct HvPvgLite {
     int metal_tried;
     uint32_t stamps_pending; /* channels Metal finished, for the next poll */
     uint64_t vblanks;        /* refresh events sent (HV_PVG_VBLANK) */
+    void (*unmap_fn)(void *opaque, uint32_t mapping); /* hv_pvg_lite_on_unmap */
+    void *unmap_opaque;
 };
 
 /* What the guest's GetDeviceInfo asks for: key, value pairs, as the framework
@@ -602,6 +604,14 @@ static void channel_command(HvPvgLite *p, const uint32_t *table, uint32_t size, 
     else display_swap(p, (uint64_t)args[3] << 32 | args[2], args);
 }
 
+/* For logs: the mapper table's entry for the page of descriptors holding this id (~0 if none). */
+uint64_t hv_pvg_lite_mapper_slot(HvPvgLite *p, uint32_t mapping) {
+    uint32_t per = p->old_driver ? 32 : 16;
+    uint64_t table = p->io_regs[0x10 / 8];
+    uint32_t *e = table ? hv_phys_ptr(p->m, table + (mapping / per) * 4ull, 4) : NULL;
+    return e ? *e : ~0ull;
+}
+
 /* The mapper's table: a u32 per 16 KB of descriptors, physical address >> 12 with bit 0 meaning present. */
 const uint8_t *hv_pvg_lite_surface(HvPvgLite *p, uint32_t mapping) {
     /* macOS 14's driver writes 0x200-byte descriptions, 32 to a page; later ones 0x400, 16 to a page. Reading the
@@ -744,15 +754,38 @@ static void do_mapper(HvPvgLite *p) {
             }
         }
     }
-    if (p->metal) {
+    if (p->metal || p->unmap_fn) {
         uint64_t ring = p->io_regs[0], size = p->io_regs[0x8 / 8], want = p->io_regs[0x18 / 8];
         for (uint64_t i = p->io_regs[0x20 / 8]; i < want && size; i++) {
             uint32_t *e = hv_phys_ptr(p->m, ring + (i % size) * 16, 16);
-            if (e && e[0] == 2) hv_pvg_metal_unmap(p->metal, e[1]);
+            if (!e || e[0] != 2) continue;
+            if (p->metal) hv_pvg_metal_unmap(p->metal, e[1]);
+            if (p->unmap_fn) p->unmap_fn(p->unmap_opaque, e[1]);
         }
     }
     p->io_regs[0x20 / 8] = p->io_regs[0x18 / 8];
     hv_gicv3_pend(p->gic, p->iosfc_irq);
+}
+
+/* The Mac's framework mapper is about to take this register write (pvg_mac.m): keep the registers, so surface
+   descriptions are found here too, and pass its unmaps on. The framework answers the guest. */
+void hv_pvg_lite_mirror_mapper(HvPvgLite *p, uint64_t off, uint64_t v) {
+    if (!p || off < 0x1000 || off >= 0x1040) return;
+    uint64_t from = p->io_regs[0x18 / 8];
+    p->io_regs[(off - 0x1000) / 8] = v;
+    if (off != 0x1018 || !p->unmap_fn) return;
+    uint64_t ring = p->io_regs[0], size = p->io_regs[0x8 / 8];
+    if ((int64_t)(v - from) > (int64_t)size || (int64_t)(v - from) < 0) from = v > size ? v - size : 0;
+    for (uint64_t i = from; i < v && size; i++) {
+        uint32_t *e = hv_phys_ptr(p->m, ring + (i % size) * 16, 16);
+        if (e && e[0] == 2) p->unmap_fn(p->unmap_opaque, e[1]);
+    }
+}
+
+void hv_pvg_lite_on_unmap(HvPvgLite *p, void (*fn)(void *opaque, uint32_t mapping), void *opaque) {
+    if (!p) return;
+    p->unmap_opaque = opaque;
+    p->unmap_fn = fn;
 }
 
 /* Device work no doorbell took care of: a channel that had to wait for another one's work. */

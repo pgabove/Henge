@@ -89,6 +89,9 @@ int main(void) {
     setenv("HV_RAM_NO_LEDGER", "1", 1);
     setenv("HV_BALLOON", "0", 1);
     hv_virtio_fs_set_folder(dir); /* the shared folder's device, its workers and files too */
+    /* The video device starts CoreMedia's process-wide decoder threads, which stay after the Mac: the system's, not a
+       machine's workers, so they would fail the thread counts below. */
+    setenv("HV_VT", "0", 1);
     write_file(disk, NULL, 1 << 20);
     write_file(aux, NULL, 1 << 20);
     mapping = (HengeDualMapping){.rx_addr = (uint8_t *)jit.base,

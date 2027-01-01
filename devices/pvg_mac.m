@@ -1,4 +1,5 @@
 #include "pvg.h"
+#include "pvg_lite.h"
 
 #include <sys/resource.h>
 #import <AppKit/AppKit.h>
@@ -431,6 +432,7 @@ static void iosfc_write(void *opaque, uint64_t off, uint64_t v, unsigned size) {
         if (q) dump_hex("iosfc-cmd", io_ring + ((v - 1) & 0x3ff) * 0x40, q, 0x40);
     }
     (void)io_done;
+    hv_pvg_lite_mirror_mapper(board->pvg, off, v); /* the video device finds surfaces through pvg_lite's copy */
     [iosfc mmioWriteAtOffset:off value:v];
 }
 
