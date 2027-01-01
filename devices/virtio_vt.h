@@ -22,6 +22,7 @@
 
 #define HV_VVT_JOBS 64     /* guest messages handed to the host session and not yet answered */
 #define HV_VVT_PENDING 1024 /* host messages waiting for a guest buffer */
+#define HV_VVT_MESSAGE (64u << 20) /* the longest guest message taken: one compressed picture */
 
 struct HvPvgLite;
 struct HvPcie;
@@ -31,6 +32,8 @@ typedef struct HvVvtJob {
     uint32_t gen;
     int32_t status;
     int done, pushed;
+    uint64_t ids[5];        /* the surfaces it names, zero-terminated */
+    uint32_t gone;          /* of them, those the Mac unmapped before the message was handled (surf_mu) */
 } HvVvtJob;
 
 typedef struct HvVirtioVt {
@@ -44,7 +47,12 @@ typedef struct HvVirtioVt {
     void *direct;           /* direct hardware compression sessions on Henge's video queue */
     uint32_t session_gen;   /* the current queue-side sessions belong to these rings */
     void (^close_session)(void); /* cuts off callbacks, then invalidates the Apple session */
-    void *surfaces;         /* CFMutableDictionaryRef: mapping id -> IOSurface over guest pages (queue only) */
+    /* Surfaces the Mac has mapped (surf_mu). One leaves when the Mac unmaps it, before the Mac is answered, and is
+       never written to afterwards: the Mac may use its pages for anything by then. */
+    void *surfaces;         /* CFMutableDictionaryRef: mapping id -> IOSurface over guest pages */
+    uint64_t writing;       /* the one a picture is being copied into, or 0 */
+    pthread_mutex_t surf_mu;
+    pthread_cond_t surf_cv; /* writing is 0 again */
     HvVvtJob *jobs;
     uint32_t submitted, published;
     _Atomic uint32_t gen;   /* bumps when the guest resets the device: older answers are dropped */

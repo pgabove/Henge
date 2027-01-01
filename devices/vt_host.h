@@ -31,10 +31,17 @@ typedef struct VtHost VtHost;
 /* One message for the Mac (malloc'd; the callee frees it). Called on the host's queue. */
 typedef void (*VtHostSend)(void *ctx, uint8_t *msg, size_t n);
 
+/* The decoder a '+dec' asks for when its codec is left to the Mac: one that no host has. */
+#define VT_LEFT_TO_THE_MAC "com.apple.videotoolbox.videodecoder.henge.left-to-the-mac"
+
 /* NULL if this system has no VideoToolbox. Everything runs on `queue` (serial). */
 VtHost *vt_host_create(VtHostSend send, void *ctx, dispatch_queue_t queue, int log);
-/* On the queue: one message from the Mac, with the surfaces its 'subs' box named (made over its memory). Returns the
-   transport status (0, or -12902 for a message that doesn't parse). */
+/* Called with the same ctx around each picture written into one of the Mac's surfaces, on the queue: hold says
+   whether the surface is still the Mac's (0: nothing is written), let_go follows each hold that said yes. */
+void vt_host_guard(VtHost *h, int (*hold)(void *ctx, uint64_t id, IOSurfaceRef s), void (*let_go)(void *ctx));
+/* On the queue: one message from the Mac, with the surfaces its 'subs' box named (made over its memory; NULL for one
+   that couldn't be: its picture is answered with an error). Returns the transport status (0, or -12902 for a message
+   that doesn't parse). */
 int vt_host_deliver(VtHost *h, const uint8_t *msg, size_t n, IOSurfaceRef const *surfaces, const uint64_t *ids, int count);
 /* On the queue: the Mac reset the device or a saved Mac came back; every decoder is gone. */
 void vt_host_reset(VtHost *h);

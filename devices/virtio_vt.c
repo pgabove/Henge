@@ -126,6 +126,14 @@ static IOSurfaceRef wrap_surface(HvVirtioVt *d, uint64_t mapping) {
     if (npages > (uint64_t)PER_TABLE * PER_TABLE) return refused(mapping, "too many pages", npages, 0);
     const uint32_t *root = hv_pvg_lite_phys(d->pvg, (uint64_t)(list >> 2) << 14, PAGE);
     if (!root) return refused(mapping, "page list outside guest RAM", list, 0);
+    /* Rows and planes inside those pages: a picture is copied by what this description says. */
+    uint64_t total = npages * PAGE;
+    if (planes < 2 && row && height > total / row) return refused(mapping, "rows past its end (row, height)", row, height);
+    for (uint32_t i = 0; planes >= 2 && i < planes; i++) {
+        uint64_t off, h, r;
+        memcpy(&off, dc + 0x88 + i * 0x80, 8), memcpy(&h, dc + 0xa8 + i * 0x80, 8), memcpy(&r, dc + 0xb0 + i * 0x80, 8);
+        if (off > total - first || (r && h > (total - first - off) / r)) return refused(mapping, "a plane past its end (plane, offset)", i, off);
+    }
     uint64_t *ranges = malloc(npages * 16);
     if (!ranges) return NULL;
     uint64_t bad_at = 0, bad_entry = 0;
@@ -211,26 +219,76 @@ bad:
     return refused(mapping, "page entry (page, entry)", bad_at, bad_entry);
 }
 
-/* Queue only. A retained IOSurface for the mapping, or NULL. */
-static IOSurfaceRef surface_for(HvVirtioVt *d, uint64_t mapping) {
+/* Queue only. A retained IOSurface for the i-th surface a message names, or NULL (also if the Mac has unmapped it
+   since it sent the message: its description may still be there, but the pages are not its any more). */
+static IOSurfaceRef surface_for(HvVirtioVt *d, HvVvtJob *j, int i) {
+    uint64_t mapping = j->ids[i];
     CFNumberRef key = num((int64_t)mapping);
-    IOSurfaceRef s = (IOSurfaceRef)CFDictionaryGetValue(d->surfaces, key);
+    pthread_mutex_lock(&d->surf_mu);
+    int gone = j->gone >> i & 1;
+    IOSurfaceRef s = gone ? NULL : (IOSurfaceRef)CFDictionaryGetValue(d->surfaces, key);
     if (s) CFRetain(s);
-    else if ((s = wrap_surface(d, mapping))) {
-        CFDictionarySetValue(d->surfaces, key, s);
-        atomic_fetch_add(&d->wraps, 1);
-    } else atomic_fetch_add(&d->wrap_fails, 1);
+    pthread_mutex_unlock(&d->surf_mu);
+    if (!s && !gone && (s = wrap_surface(d, mapping))) {
+        pthread_mutex_lock(&d->surf_mu);
+        gone = j->gone >> i & 1;
+        if (!gone) CFDictionarySetValue(d->surfaces, key, s);
+        pthread_mutex_unlock(&d->surf_mu);
+        if (gone) CFRelease(s), s = NULL;
+        else atomic_fetch_add(&d->wraps, 1);
+    }
+    if (!s) atomic_fetch_add(&d->wrap_fails, 1);
     CFRelease(key);
     return s;
 }
 
+/* The Mac unmaps a surface (CPU thread, device lock held). Its answer waits for this to return, and with it for a
+   picture being copied into that very surface: one memcpy, a few milliseconds at 4K. Every other writer is turned
+   away by hold_surface. An encoder may still read the pages, which hurts nothing. */
 static void unmapped(void *opaque, uint32_t mapping) {
     HvVirtioVt *d = opaque;
-    dispatch_async((dispatch_queue_t)d->queue, ^{
-        CFNumberRef key = num(mapping);
-        CFDictionaryRemoveValue(d->surfaces, key);
-        CFRelease(key);
-    });
+    CFNumberRef key = num(mapping);
+    pthread_mutex_lock(&d->surf_mu);
+    for (uint32_t i = d->published; i != d->submitted; i++) {
+        HvVvtJob *j = &d->jobs[i % HV_VVT_JOBS];
+        for (int k = 0; k < 5; k++)
+            if (j->ids[k] == mapping) j->gone |= 1u << k;
+    }
+    IOSurfaceRef s = (IOSurfaceRef)CFDictionaryGetValue(d->surfaces, key);
+    if (s) CFRetain(s), CFDictionaryRemoveValue(d->surfaces, key);
+    while (d->writing == mapping) pthread_cond_wait(&d->surf_cv, &d->surf_mu);
+    pthread_mutex_unlock(&d->surf_mu);
+    CFRelease(key);
+    if (s) dispatch_async((dispatch_queue_t)d->queue, ^{ CFRelease(s); });
+}
+
+/* All of them: the Mac reset the device, its sessions start over, or the machine ends. */
+static void forget_surfaces(HvVirtioVt *d) {
+    pthread_mutex_lock(&d->surf_mu);
+    if (d->surfaces) CFDictionaryRemoveAllValues(d->surfaces);
+    while (d->writing) pthread_cond_wait(&d->surf_cv, &d->surf_mu);
+    pthread_mutex_unlock(&d->surf_mu);
+}
+
+/* Around each picture copied into the Mac's memory (vt_host.c, queue): 1 and the surface stays the Mac's until
+   let_go, or 0 if the Mac has unmapped it. The holder keeps its own reference, so the address can't be another one's. */
+static int hold_surface(void *ctx, uint64_t mapping, IOSurfaceRef s) {
+    HvVirtioVt *d = ctx;
+    CFNumberRef key = num((int64_t)mapping);
+    pthread_mutex_lock(&d->surf_mu);
+    int there = CFDictionaryGetValue(d->surfaces, key) == (const void *)s;
+    if (there) d->writing = mapping;
+    pthread_mutex_unlock(&d->surf_mu);
+    CFRelease(key);
+    return there;
+}
+
+static void let_go(void *ctx) {
+    HvVirtioVt *d = ctx;
+    pthread_mutex_lock(&d->surf_mu);
+    d->writing = 0;
+    pthread_cond_broadcast(&d->surf_cv);
+    pthread_mutex_unlock(&d->surf_mu);
 }
 
 /* ---- the host session ---- */
@@ -325,7 +383,8 @@ static void note_decoder(uint8_t *b, size_t n, int to_guest) {
     static _Atomic int said;
     if (atomic_fetch_add(&said, 1) < 20)
         fprintf(stderr, "hengevm: video: the host refused %s '%s' decoder (%d)\n", start ? "to start a" : "a", codec, (int)err);
-    if (start && refuse(c))
+    /* iDream's own host leaves a codec to the Mac for a while only (vt_host.c): its decoders come back. */
+    if (start && !answering_itself && refuse(c))
         fprintf(stderr, "hengevm: video: '%s' is left to the Mac's own decoder from now on\n", codec);
 }
 
@@ -633,7 +692,7 @@ static uint8_t *refused_request(const uint8_t *b, size_t n, size_t *out_n) {
     if (n < 0x30 || memcmp(b + 4, "vtpv", 4) || memcmp(b + 8, "+dec", 4) || !para_value(b, n, "cod", cod) ||
         !is_refused(fourcc(cod)) || !(p = find_para(b, n, "para,cid=pls", &size)))
         return NULL;
-    return with_para(b, n, p, size, CFSTR("com.apple.videotoolbox.videodecoder.henge.left-to-the-mac"), out_n);
+    return with_para(b, n, p, size, CFSTR(VT_LEFT_TO_THE_MAC), out_n);
 }
 
 /* The host's decoder list (the 'dec' value of its 'decs' answer) decides which codecs the guest decodes here, and an
@@ -651,7 +710,7 @@ static uint8_t *decoder_list(const uint8_t *b, size_t n, size_t *out_n) {
     }
     if (p + 16 > n) return NULL;
     static _Atomic int logged;
-    if (!atomic_exchange(&logged, 1)) {
+    if (!answering_itself && !atomic_exchange(&logged, 1)) { /* iDream's own list is always the same */
         static const char digits[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
         const uint8_t *v = b + p + 16;
         size_t vn = size - 16, w = 0;
@@ -782,7 +841,7 @@ static int new_session(HvVirtioVt *d) {
     vt_encoders_reset(d->encoders);
     if (d->direct) vt_direct_reset(d->direct);
     if (d->own) vt_host_reset(d->own);
-    CFDictionaryRemoveAllValues(d->surfaces);
+    forget_surfaces(d);
     atomic_store(&traced, 0);
     d->session_gen = atomic_load(&d->gen);
     if (d->own && (!d->encoders || d->direct)) return 0;
@@ -828,17 +887,14 @@ static void deliver(HvVirtioVt *d, HvVvtJob *j, uint8_t *buf, size_t len, uint32
         IOSurfaceRef surfaces[5] = {0};
         uint64_t ids[5] = {0};
         long count = 0;
-        int missing = 0; /* a surface that could not be made: the host session must not get a NULL in its place */
+        int missing = 0; /* a surface that could not be made: Apple's host session must not get a NULL in its place */
         /* A first box {u32 size, 'subs'} of 0x30 bytes: up to five surfaces, the first zero id ending them. */
         if (len >= 8 && !memcmp(buf + 4, "subs", 4)) {
             uint32_t size = (uint32_t)buf[0] << 24 | (uint32_t)buf[1] << 16 | (uint32_t)buf[2] << 8 | buf[3];
             if (size == 0x30 && len >= 0x30) {
-                for (int i = 0; i < 5; i++) {
-                    uint64_t id = 0;
-                    for (int k = 0; k < 8; k++) id = id << 8 | buf[8 + 8 * i + k];
-                    if (!id) break;
-                    ids[i] = id;
-                    surfaces[i] = surface_for(d, id);
+                for (int i = 0; i < 5 && j->ids[i]; i++) { /* read by take_requests */
+                    ids[i] = j->ids[i];
+                    surfaces[i] = surface_for(d, j, i);
                     count = i + 1;
                     if (!surfaces[i]) missing = 1;
                 }
@@ -847,8 +903,9 @@ static void deliver(HvVirtioVt *d, HvVvtJob *j, uint8_t *buf, size_t len, uint32
         }
         size_t request_len = len;
         enum VtRoute route = d->own ? VT_OWN : VT_NATIVE;
-        if (d->own && (d->session || d->direct) && !missing) route = vt_encoders_route(d->encoders, &buf, &len);
-        if (missing) rc = -12902;
+        if (d->own && (d->session || d->direct)) route = vt_encoders_route(d->encoders, &buf, &len);
+        /* iDream's own hosts answer a picture whose surface is missing with an error: the Mac must not wait for it. */
+        if (missing && route == VT_NATIVE && !d->direct) rc = -12902;
         else if (route == VT_REPLY) {
             own_send(d, buf, len);
             buf = NULL;
@@ -884,11 +941,20 @@ static void take_requests(HvVirtioVt *d) {
         HvVvtJob *j = &d->jobs[d->submitted % HV_VVT_JOBS];
         int got = hv_virtq_pop(v, TO_HOST, &j->e);
         if (got == 0) break;
-        uint32_t len = 0;
+        uint64_t size = 0;
         for (int s = 0; s < j->e.nseg; s++)
-            if (!j->e.seg[s].write) len += j->e.seg[s].len;
+            if (!j->e.seg[s].write) size += j->e.seg[s].len;
+        uint32_t len = size <= HV_VVT_MESSAGE ? (uint32_t)size : 0;
         uint8_t *buf = got > 0 && len ? malloc(len) : NULL;
         if (buf && hv_virtq_read(v, &j->e, 0, buf, len) != len) free(buf), buf = NULL;
+        /* The surfaces it names, read here so that an unmap after it finds them (unmapped). */
+        memset(j->ids, 0, sizeof j->ids);
+        j->gone = 0;
+        if (buf && len >= 0x30 && !memcmp(buf, "\0\0\0\x30subs", 8))
+            for (int i = 0; i < 5; i++) {
+                for (int k = 0; k < 8; k++) j->ids[i] = j->ids[i] << 8 | buf[8 + 8 * i + k];
+                if (!j->ids[i]) break;
+            }
         j->gen = atomic_load(&d->gen);
         j->done = j->pushed = 0;
         d->submitted++;
@@ -975,7 +1041,9 @@ void hv_virtio_vt_poll(HvVirtioVt *d) {
         hv_virtq_push(v, TO_HOST, &j->e, written);
         any = 1;
     }
-    while (d->published != d->submitted && d->jobs[d->published % HV_VVT_JOBS].pushed) d->published++;
+    /* A slot is free once it is answered and the queue is done with it (not the same after give_up). */
+    while (d->published != d->submitted && d->jobs[d->published % HV_VVT_JOBS].pushed &&
+           __atomic_load_n(&d->jobs[d->published % HV_VVT_JOBS].done, __ATOMIC_ACQUIRE)) d->published++;
     if (v->status & 4) any |= give_messages(d);
     if (any) hv_virtio_interrupt(v);
     if (v->status & 4) take_requests(d); /* ones that waited for room */
@@ -995,32 +1063,68 @@ static void on_reset(HvVirtio *v) {
        only after that). */
     atomic_fetch_add(&d->gen, 1);
     drop_pending(d);
+    forget_surfaces(d); /* no picture reaches the Mac's memory after this */
     dispatch_async((dispatch_queue_t)d->queue, ^{
         drop_pending(d);
         new_session(d);
     });
 }
 
+/* Queue: every session is gone, and the Mac is told so (as Apple's host does for a loaded Mac). */
+static void start_over(HvVirtioVt *d) {
+    drop_pending(d);
+    if (new_session(d)) return;
+    BlockBuffer bye = NULL;
+    if (!vt.terminate_all(&bye) && bye) {
+        to_guest(d, bye, d->session_gen);
+        CFRelease(bye);
+    }
+}
+
+/* The queue is stuck in a VideoToolbox call (device lock held, CPUs stopped): the messages it still has are answered
+   with an error, so that the Mac can be saved, and once it moves again the Mac's sessions start over. */
+static void give_up(HvVirtioVt *d) {
+    static const int32_t gone = -12903; /* kVTInvalidSessionErr */
+    HvVirtio *v = &d->vio;
+    unsigned n = 0;
+    for (uint32_t i = d->published; i != d->submitted; i++) {
+        HvVvtJob *j = &d->jobs[i % HV_VVT_JOBS];
+        if (j->pushed) continue;
+        j->pushed = 1, n++;
+        if (j->gen != atomic_load(&d->gen)) continue; /* for a ring the guest has set up again since */
+        hv_virtq_push(v, TO_HOST, &j->e, hv_virtq_writable(&j->e) >= 4 ? hv_virtq_write(v, &j->e, 0, &gone, 4) : 0);
+    }
+    if (n) hv_virtio_interrupt(v);
+    atomic_fetch_add(&d->gen, 1);
+    forget_surfaces(d);
+    dispatch_async((dispatch_queue_t)d->queue, ^{ start_over(d); });
+    fprintf(stderr, "hengevm: video: the host's video doesn't answer; %u messages given up, the Mac's video sessions start over\n", n);
+}
+
 void hv_virtio_vt_quiesce(HvVirtioVt *d) {
     if (!d) return;
-    dispatch_sync((dispatch_queue_t)d->queue, ^{});
-    hv_dev_lock(d->m);
-    hv_virtio_vt_poll(d);
-    hv_dev_unlock(d->m);
+    dispatch_time_t limit = dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC);
+    for (int idle = 0; !idle;) {
+        dispatch_semaphore_t done = dispatch_semaphore_create(0);
+        dispatch_retain(done);
+        dispatch_async((dispatch_queue_t)d->queue, ^{
+            dispatch_semaphore_signal(done);
+            dispatch_release(done);
+        });
+        int stuck = dispatch_semaphore_wait(done, limit) != 0;
+        dispatch_release(done);
+        hv_dev_lock(d->m);
+        hv_virtio_vt_poll(d); /* also takes the messages that waited for room: then once more */
+        if (stuck) give_up(d);
+        idle = stuck || d->submitted == d->published;
+        hv_dev_unlock(d->m);
+    }
 }
 
 void hv_virtio_vt_restored(HvVirtioVt *d) {
     if (!d) return;
     atomic_fetch_add(&d->gen, 1);
-    dispatch_sync((dispatch_queue_t)d->queue, ^{
-        drop_pending(d);
-        if (new_session(d)) return;
-        BlockBuffer bye = NULL;
-        if (!vt.terminate_all(&bye) && bye) {
-            to_guest(d, bye, d->session_gen);
-            CFRelease(bye);
-        }
-    });
+    dispatch_sync((dispatch_queue_t)d->queue, ^{ start_over(d); });
 }
 
 /* Whether this host makes an IOSurface over the guest's own RAM, as a decoded frame needs: a small two-plane one on
@@ -1292,6 +1396,45 @@ static OSStatus probe_decoders(void) {
     return started;
 }
 
+/* The encoders' test (vt_direct_create: a frame through each), on a thread of its own: a host that doesn't answer
+   costs the Mac its hardware encoding, not its start. */
+typedef struct {
+    _Atomic int state; /* 1 tested, 2 nobody waits for it any more */
+    dispatch_semaphore_t done;
+    void *direct;
+    VtEncoders *routes;
+} EncoderTest;
+
+static void *test_encoders(HvVirtioVt *d, VtEncoders **routes) {
+    EncoderTest *t = calloc(1, sizeof *t);
+    if (!t) return NULL;
+    t->done = dispatch_semaphore_create(0);
+    dispatch_queue_t q = (dispatch_queue_t)d->queue;
+    dispatch_retain(q);
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        t->direct = vt_direct_create(own_send, d, q, &t->routes);
+        if (atomic_exchange(&t->state, 1) == 2) {
+            vt_direct_destroy(t->direct);
+            vt_encoders_destroy(t->routes);
+            dispatch_release(t->done);
+            free(t);
+        } else dispatch_semaphore_signal(t->done);
+        dispatch_release(q);
+    });
+    if (dispatch_semaphore_wait(t->done, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC))) {
+        if (atomic_exchange(&t->state, 2) != 1) {
+            fprintf(stderr, "hengevm: video: the host's encoders don't answer\n");
+            return NULL;
+        }
+        dispatch_semaphore_wait(t->done, DISPATCH_TIME_FOREVER); /* tested this very moment: its signal is on its way */
+    }
+    void *direct = t->direct;
+    *routes = t->routes;
+    dispatch_release(t->done);
+    free(t);
+    return direct;
+}
+
 HvVirtioVt *hv_virtio_vt_create(HvMachine *m, HvPcie *bus, HvPvgLite *pvg) {
     if (!load_vt()) return NULL;
     if (!pvg || !surfaces_over_guest_ram(m)) {
@@ -1299,9 +1442,15 @@ HvVirtioVt *hv_virtio_vt_create(HvMachine *m, HvPcie *bus, HvPvgLite *pvg) {
         return NULL;
     }
     /* Where the host won't start its decoders for the Mac (iPadOS), Henge answers the Mac's VideoToolbox itself, with
-       the decoders it gets for its own use (devices/vt_host.c). HV_VT_OWN=1 always (lab), 0 never. */
+       the decoders it gets for its own use (devices/vt_host.c). HV_VT_OWN=1 always (lab), 0 never. On an iPad iDream
+       does so without asking: iPadOS 27 refuses every time, a host that doesn't answer would hold up the Mac's start
+       for up to 11 seconds, and only what iDream writes itself can be stopped when the Mac unmaps a surface. */
     const char *own_env = getenv("HV_VT_OWN");
+#if TARGET_OS_IPHONE
+    int own = !own_env || atoi(own_env);
+#else
     int own = own_env && atoi(own_env);
+#endif
     OSStatus started = own ? 0 : probe_decoders();
     if (started && started != 1 && !own_env) {
         fprintf(stderr, "hengevm: video: the host won't start its decoders for the Mac (%d); Henge decodes for it itself\n", (int)started);
@@ -1330,6 +1479,8 @@ HvVirtioVt *hv_virtio_vt_create(HvMachine *m, HvPcie *bus, HvPvgLite *pvg) {
     d->pvg = pvg;
     d->log = getenv("HV_VT_LOG") != NULL;
     pthread_mutex_init(&d->mu, NULL);
+    pthread_mutex_init(&d->surf_mu, NULL);
+    pthread_cond_init(&d->surf_cv, NULL);
     d->surfaces = (void *)CFDictionaryCreateMutable(NULL, 0, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
     dispatch_queue_attr_t attr = dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INTERACTIVE, 0);
     d->queue = (void *)dispatch_queue_create("henge.video", attr);
@@ -1337,6 +1488,7 @@ HvVirtioVt *hv_virtio_vt_create(HvMachine *m, HvPcie *bus, HvPvgLite *pvg) {
         hv_virtio_vt_destroy(d);
         return NULL;
     }
+    if (own) vt_host_guard(d->own, hold_surface, let_go);
     const char *encode = getenv("HV_VT_ENCODE");
 #if TARGET_OS_IPHONE
     /* Both VM encoder starts failed on iPadOS 27.3. Test the app's hardware
@@ -1346,7 +1498,7 @@ HvVirtioVt *hv_virtio_vt_create(HvMachine *m, HvPcie *bus, HvPvgLite *pvg) {
     if (own && (!encode || strcmp(encode, "0"))) {
         if (!encode || strcmp(encode, "direct")) d->encoders = probe_encoders();
         if (!d->encoders)
-            d->direct = vt_direct_create(own_send, d, (dispatch_queue_t)d->queue, &d->encoders);
+            d->direct = test_encoders(d, &d->encoders);
         if (!d->encoders) fprintf(stderr, "hengevm: video: no hardware encoder passed, keeping software encoding\n");
     }
     answering_itself = own;
@@ -1379,6 +1531,7 @@ HvVirtioVt *hv_virtio_vt_create(HvMachine *m, HvPcie *bus, HvPvgLite *pvg) {
 void hv_virtio_vt_destroy(HvVirtioVt *d) {
     if (!d) return;
     hv_pvg_lite_on_unmap(d->pvg, NULL, NULL);
+    atomic_fetch_add(&d->gen, 1); /* messages still to be handled are not */
     if (d->queue) {
         dispatch_sync((dispatch_queue_t)d->queue, ^{
             close_session(d->close_session);
@@ -1386,13 +1539,15 @@ void hv_virtio_vt_destroy(HvVirtioVt *d) {
             vt_encoders_destroy(d->encoders);
             vt_host_destroy(d->own);
             d->own = NULL;
-            CFDictionaryRemoveAllValues(d->surfaces);
+            forget_surfaces(d);
         });
         dispatch_release((dispatch_queue_t)d->queue);
     }
     drop_pending(d);
     if (d->surfaces) CFRelease(d->surfaces);
     pthread_mutex_destroy(&d->mu);
+    pthread_mutex_destroy(&d->surf_mu);
+    pthread_cond_destroy(&d->surf_cv);
     free(d->jobs);
     free(d);
 }

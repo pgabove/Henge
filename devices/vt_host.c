@@ -20,6 +20,7 @@
 #define DECODE_NO_OUTPUT 2u           /* kVTDecodeFrame_DoNotOutputFrame */
 #define DECODE_TEMPORAL 8u            /* kVTDecodeFrame_EnableTemporalProcessing */
 #define FRAMES 64                     /* pictures of one session between the Mac's dfrm and its Demt answer */
+#define REST_NS 30000000000ull        /* how long a codec whose decoder didn't start is left to the Mac */
 
 /* What a Mac host calls itself and its decoders: the guest's VideoToolbox sees a host like the ones it knows. */
 #define HOST_BUILD "26B123"
@@ -149,7 +150,19 @@ struct VtHost {
     Dec *decs;
     uint64_t serial;
     unsigned warned;
+    int (*hold)(void *ctx, uint64_t id, IOSurfaceRef s); /* vt_host_guard */
+    void (*let_go)(void *ctx);
+    uint64_t rest_until[sizeof known / sizeof known[0]]; /* now_ns when a codec is tried again, or 0 */
+    unsigned shown;            /* codecs that have shown the Mac a picture, a bit each (as rest_until) */
 };
+
+/* A decoder that didn't start: macOS would ask for it again for every picture. So for a while the Mac is told that
+   there is none for the codec, and takes its own. Not for good: iPadOS refuses decoders to an app in the background. */
+static uint64_t *rest_of(VtHost *h, uint32_t codec) {
+    for (size_t i = 0; i < sizeof known / sizeof known[0]; i++)
+        if (known[i].codec == codec) return &h->rest_until[i];
+    return NULL;
+}
 
 static void send_out(VtHost *h, Out *o) {
     if (o->bad || !o->b) {
@@ -242,10 +255,16 @@ static void on_decs(VtHost *h, const Msg *m) {
     if (list) CFRelease(list);
 }
 
+static int key_is(CFPropertyListRef key, const char *name);
+
 static void on_new_decoder(VtHost *h, const Msg *m) {
     uint32_t codec = 0;
     Out o = start("+dec", ANSWERS, m->uuid, m->seq);
-    if (!has32(m, "cod", "s32", &codec) || !wanted(codec)) {
+    CFPropertyListRef cid = plist_of(m, "cid");
+    int left = key_is(cid, VT_LEFT_TO_THE_MAC);
+    if (cid) CFRelease(cid);
+    const uint64_t *rest = has32(m, "cod", "s32", &codec) ? rest_of(h, codec) : NULL;
+    if (left || !rest || now_ns() < *rest || !wanted(codec)) {
         para32(&o, "err", "s32", (uint32_t)NO_DECODER);
         send_out(h, &o);
         return;
@@ -352,7 +371,8 @@ static void on_start(VtHost *h, const Msg *m) {
     Dec *d = find_dec(h, m->uuid);
     size_t n = 0;
     const uint8_t *fds = entry(m, "fds", "fds", &n);
-    if (!d || !fds || n < 36) return answer(h, m, d ? PARAMETER : INVALID_SESSION);
+    /* At least a whole visual sample entry, and no longer than it is. */
+    if (!d || !fds || n < 86 || be32(fds) > n) return answer(h, m, d ? PARAMETER : INVALID_SESSION);
     stop_session(h, d);
     d->serial = ++h->serial;
     if (d->fd) CFRelease(d->fd), d->fd = NULL;
@@ -365,8 +385,11 @@ static void on_start(VtHost *h, const Msg *m) {
         rc = PARAMETER;
     char c[5], f[5];
     fourcc_str(d->codec, c), fourcc_str(d->format, f);
+    uint64_t *rest = rest_of(h, d->codec);
+    if (rest) *rest = rc ? now_ns() + REST_NS : 0;
     if (rc) {
-        fprintf(stderr, "hengevm: video: Henge can't decode the Mac's %s %dx%d itself (%d)\n", c, d->width, d->height, (int)rc);
+        fprintf(stderr, "hengevm: video: Henge can't decode the Mac's %s %dx%d itself (%d); the Mac decodes %s itself for now\n",
+                c, d->width, d->height, (int)rc, c);
         return answer(h, m, rc);
     }
     if (h->log) fprintf(stderr, "hengevm: video: Henge decodes the Mac's %s %dx%d itself, as '%s'\n", c, d->width, d->height, f);
@@ -413,6 +436,9 @@ static VtRef sample_of(Dec *d, const uint8_t *sbf, size_t n) {
         for (uint32_t i = 0; i < count; i++) sz[nsz++] = le32(sizes + 8 * i);
     else
         sz[nsz++] = data_n;
+    size_t sum = 0;
+    for (long i = 0; i < nsz; i++) sum += sz[i];
+    if (sum > data_n) return NULL; /* samples past the end of the data */
     VtTiming t[64];
     long nt = (long)(timing_n / sizeof(VtTiming));
     if (nt > 64) nt = 64;
@@ -521,16 +547,28 @@ static void picture_out(VtHost *h, uint64_t serial, int64_t frm, OSStatus status
         return;
     }
     int got = image != NULL;
-    if (image && f->surface) {
+    if (image && f->surface && h->hold && !h->hold(h->ctx, f->surface_id, f->surface)) {
+        if (h->warned++ < 10) fprintf(stderr, "hengevm: video: the Mac took the surface for picture %lld away; not written\n", (long long)frm);
+        got = 0, status = MALFUNCTION, info = 0;
+    } else if (image && f->surface) {
         uint64_t took = 0;
-        if (copy_picture(image, f->surface, &took)) {
+        int bad = copy_picture(image, f->surface, &took);
+        if (h->let_go) h->let_go(h->ctx);
+        if (bad) {
             if (h->warned++ < 10)
                 fprintf(stderr, "hengevm: video: picture %lld did not fit the Mac's surface; not shown\n",
                         (long long)frm);
             got = 0, status = MALFUNCTION, info = 0;
         } else {
             d->copy_ns += took;
-            d->pictures++;
+            uint64_t *rest = d->pictures++ ? NULL : rest_of(h, d->codec);
+            unsigned bit = rest ? 1u << (rest - h->rest_until) : 0;
+            if (bit & ~h->shown) { /* said once for each codec: hardware video works */
+                h->shown |= bit;
+                char c[5];
+                fourcc_str(d->codec, c);
+                fprintf(stderr, "hengevm: video: first %s picture for the Mac decoded in hardware (%dx%d)\n", c, d->width, d->height);
+            }
         }
     }
     if (image) CFRelease(image);
@@ -560,9 +598,17 @@ static void on_surface(VtHost *h, Dec *d, Frame *f, const Msg *m, IOSurfaceRef c
     size_t n = 0;
     has32(m, "err", "s32", &err);
     const uint8_t *uui = entry(m, "uui", "uui", &n);
-    if (count > 0 && surfaces[0]) f->surface = (IOSurfaceRef)CFRetain(surfaces[0]), f->surface_id = ids[0];
+    if (count > 0) f->surface_id = ids[0];
+    if (count > 0 && surfaces[0]) f->surface = (IOSurfaceRef)CFRetain(surfaces[0]);
     if (uui && n >= 16) memcpy(f->uui, uui, 16), f->has_uui = 1;
     f->asked = 1;
+    if (count > 0 && !f->surface) { /* unmapped since, or nothing to write to: this picture failed */
+        f->status = PARAMETER, f->info = 0;
+        answer_frame(h, d, f);
+        give_back(h, f);
+        drop_frame(f);
+        return;
+    }
     uint64_t serial = d->serial;
     int64_t frm = f->frm;
     VtHost *host = h;
@@ -585,6 +631,10 @@ static void on_surface(VtHost *h, Dec *d, Frame *f, const Msg *m, IOSurfaceRef c
         if (d->session) vtapi.invalidate(d->session), CFRelease(d->session), d->session = NULL;
         OSStatus again = make_session(d);
         if (h->warned++ < 10) fprintf(stderr, "hengevm: video: Henge's decoder for the Mac was ended; a new one: %d\n", (int)again);
+        /* The pictures the old one still had won't come: the Mac is told, or it would wait for them. */
+        for (int i = 0; i < FRAMES; i++)
+            if (&d->f[i] != f && d->f[i].used && d->f[i].asked && !d->f[i].out)
+                picture_out(h, serial, d->f[i].frm, INVALID_SESSION, 0, NULL);
         rc = again ? again : vtapi.decode(d->session, f->sample, flags, &info, got);
     }
     CFRelease(f->sample);
@@ -657,6 +707,7 @@ VtHost *vt_host_create(VtHostSend send, void *ctx, dispatch_queue_t queue, int l
     VtHost *h = calloc(1, sizeof *h);
     if (!h) return NULL;
     h->send = send, h->ctx = ctx, h->queue = queue, h->log = log;
+    dispatch_retain(queue);
     uint32_t codecs[8];
     vt_host_codecs(codecs);
     char list[64] = "";
@@ -668,6 +719,7 @@ VtHost *vt_host_create(VtHostSend send, void *ctx, dispatch_queue_t queue, int l
     }
     if (!list[0]) { /* nothing to decode for the Mac: it decodes in software, as without the device */
         fprintf(stderr, "hengevm: video: Henge has no hardware decoder to give the Mac\n");
+        dispatch_release(queue);
         free(h);
         return NULL;
     }
@@ -679,8 +731,12 @@ void vt_host_reset(VtHost *h) {
     while (h && h->decs) end_dec(h, h->decs, 0);
 }
 
+void vt_host_guard(VtHost *h, int (*hold)(void *ctx, uint64_t id, IOSurfaceRef s), void (*let_go)(void *ctx)) {
+    h->hold = hold, h->let_go = let_go;
+}
+
+/* The small struct and its queue stay: a decoder that has just ended may still hand over a picture (on_surface), which
+   then finds no session and is dropped. */
 void vt_host_destroy(VtHost *h) {
-    if (!h) return;
-    vt_host_reset(h);
-    free(h);
+    if (h) vt_host_reset(h);
 }
