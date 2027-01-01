@@ -192,6 +192,20 @@ test-setup: $(B)/test_share_setup $(B)/share_host
 	python3 -B tests/test_idream_setup.py $(B)/share_host $(B)/test_share_setup
 .PHONY: test-setup
 
+# The video device's messages, with no Mac and no codec: which encoder messages go where, and a decoded picture into the
+# Mac's surface (every plane is checked before any is copied).
+TESTS += $(B)/test_vt_encoder $(B)/test_vt_host
+$(B)/test_vt_encoder: tests/test_vt_encoder.c $(B)/vt_encoder.o
+	$(CC) $(CFLAGS) $^ -framework CoreFoundation -o $@
+$(B)/test_vt_host: tests/test_vt_host.c devices/vt_host.c devices/vt_api.c devices/vt_host.h devices/vt_api.h devices/vt_wire.h | $(B)
+	$(CC) $(CFLAGS) -Itests tests/test_vt_host.c devices/vt_api.c -framework CoreVideo -framework CoreFoundation -framework IOSurface -o $@
+# On its own: it needs a Mac with hardware H.264 and HEVC encoders.
+$(B)/test_vt_direct: tests/test_vt_direct.m $(B)/vt_encoder.o $(B)/vt_direct.o
+	$(CC) $(CFLAGS) -fobjc-arc $^ $(VIDEO_LIBS) -framework Foundation -framework IOSurface -framework CoreFoundation -o $@
+test-vt-direct: $(B)/test_vt_direct
+	$(B)/test_vt_direct
+.PHONY: test-vt-direct
+
 TESTS += $(B)/test_cfg_recovery
 $(B)/test_cfg_recovery: tests/test_cfg_recovery.c devices/cfg.c devices/cfg.h devices/serial.c devices/serial.h core/machine.h | $(B)
 	$(CC) $(CFLAGS) tests/test_cfg_recovery.c devices/cfg.c devices/serial.c -o $@
