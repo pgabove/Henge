@@ -747,9 +747,10 @@ int main(int argc, char **argv) {
     hv_virtio_fs_destroy(f);
     hv_virtio_fs_set_folder(NULL);
     free(mem);
-    char cmd[200];
-    snprintf(cmd, sizeof cmd, "rm -rf '%s' '%s'", share, outside);
-    if (system(cmd)) return 2;
     fprintf(stderr, "virtio-fs: %d checks, %d failures\n", checks, failures);
+    /* The any-bytes requests leave files and folders with any mode: readable again first, or rm is refused on a Mac. */
+    char cmd[400];
+    snprintf(cmd, sizeof cmd, "chmod -R u+rwx '%s' '%s'; rm -rf '%s' '%s'", share, outside, share, outside);
+    if (system(cmd)) return 2;
     return failures != 0;
 }
