@@ -74,7 +74,7 @@ jobs:
         working-directory: Henge
         continue-on-error: true
         timeout-minutes: 10
-        run: make -k test-engine-tuning test-virtio-blk test-virtio-fs test-vm-lifecycle test-vt-direct
+        run: make -k test-engine-tuning test-virtio-blk test-virtio-fs test-vm-lifecycle test-vt-direct 2>&1 | tee "$RUNNER_TEMP/parts.log"
 
       - name: Check Full macOS Focus
         working-directory: Henge
@@ -85,7 +85,7 @@ jobs:
         working-directory: Henge
         continue-on-error: true
         timeout-minutes: 12
-        run: make -k check-engine
+        run: make -k check-engine 2>&1 | tee "$RUNNER_TEMP/engine-tests.log"
 
       # fetch_deps.sh copies prebuilt pieces out of a BUILT Husk checkout:
       # StikJIT.xcframework (vendored in Husk's repo, comes with checkout),
@@ -146,9 +146,15 @@ jobs:
         working-directory: Henge
         run: zsh tools/build_ios_restore.sh
 
+      # One run is to find every error: what doesn't compile here still leaves the app's own code to check.
       - name: Build the engine
+        id: engine
+        continue-on-error: true
         working-directory: Henge
-        run: make ios-lib
+        run: |
+          set -o pipefail
+          defaults write com.apple.dt.Xcode IDEBuildingContinueBuildingAfterErrors -bool YES
+          make -k ios-lib 2>&1 | tee "$RUNNER_TEMP/engine.log"
 
       - name: Sync version and build number from GitHub Releases
         working-directory: Henge
@@ -178,7 +184,17 @@ jobs:
         working-directory: Henge
         run: zsh ios/scripts/package_ipa.sh
 
-      - name: Warnings from the new parts
+      - name: What the check found
         if: always()
         working-directory: Henge
-        run: grep -E "warning:|error:" ios/build/DerivedData.buildlog | sort | uniq | head -60 || true
+        run: |
+          echo "== engine: ${{ steps.engine.outcome }}"
+          grep -hE "error:|warning:|Error [0-9]" "$RUNNER_TEMP/engine.log" | sort | uniq -c | head -80 || true
+          echo "== new parts' tests"
+          grep -hE "error:|FAIL|failures|failed|Error [0-9]|checks" "$RUNNER_TEMP/parts.log" | head -60 || true
+          echo "== engine tests"
+          grep -hE "error:|^ok|FAIL|failed|Error [0-9]" "$RUNNER_TEMP/engine-tests.log" | head -80 || true
+          echo "== app"
+          grep -E "error:|Undefined symbol|ld: |\\*\\* BUILD" ios/build/DerivedData.buildlog | sort | uniq -c | head -80 || true
+          grep -E "warning:" ios/build/DerivedData.buildlog | sort | uniq -c | head -60 || true
+          [ "${{ steps.engine.outcome }}" = success ]
