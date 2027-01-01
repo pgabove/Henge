@@ -969,6 +969,7 @@ static void test_guest_programs(void) {
 
 int main(void) {
     setvbuf(stdout, NULL, _IONBF, 0);
+    setenv("HV_VT", "0", 1); /* its start tries this Mac's own decoders, which can take seconds */
     if (hv_machine_init(&m, 4 << 20) != 0) return 1;
     char root_path[1024], aux_path[1024];
     snprintf(root_path, sizeof root_path, "%s/hv-test-root.img", work_dir());

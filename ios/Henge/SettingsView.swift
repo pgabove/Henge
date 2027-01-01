@@ -68,6 +68,18 @@ struct SettingsView: View {
         }
     }
 
+    private var macPartsSection: some View {
+        Section(L10n.text("This Device's Parts in macOS (Experimental)")) {
+            Toggle(L10n.text("Hardware Video"), isOn: $macVideo)
+            Toggle(L10n.text("Shared Folder as a Disk in Finder"), isOn: $macFolder)
+            Toggle(L10n.text("Free Up Storage When macOS Deletes Files"), isOn: $macTrim)
+            Toggle(L10n.text("Battery in the Mac's Menu Bar"), isOn: $macBattery)
+            Text(L10n.text("If videos, the shared folder or anything else in macOS misbehaves, turn its switch off. Shut the Mac down first: a change counts from its next start, and a Mac saved by Instant Resume only opens with the switches as they were."))
+                .font(.footnote).foregroundStyle(.secondary)
+        }
+        .listRowBackground(Desk.card)
+    }
+
     var body: some View {
         let _ = interfaceLocale
         NavigationStack {
@@ -192,15 +204,7 @@ struct SettingsView: View {
                     }
                     .listRowBackground(Desk.card)
                 }
-                Section(L10n.text("This Device's Parts in macOS (Experimental)")) {
-                    Toggle(L10n.text("Hardware Video"), isOn: $macVideo)
-                    Toggle(L10n.text("Shared Folder as a Disk in Finder"), isOn: $macFolder)
-                    Toggle(L10n.text("Free Up Storage When macOS Deletes Files"), isOn: $macTrim)
-                    Toggle(L10n.text("Battery in the Mac's Menu Bar"), isOn: $macBattery)
-                    Text(L10n.text("If videos, the shared folder or anything else in macOS misbehaves, turn its switch off. Shut the Mac down first: a change counts from its next start, and a Mac saved by Instant Resume only opens with the switches as they were."))
-                        .font(.footnote).foregroundStyle(.secondary)
-                }
-                .listRowBackground(Desk.card)
+                macPartsSection
                 Section(L10n.text("Performance & Engine Tuning")) {
                     Picker(L10n.text("Display Refresh Rate"), selection: $refreshRate) {
                         Text("30 Hz").tag(30)

@@ -1421,7 +1421,7 @@ static void *test_encoders(HvVirtioVt *d, VtEncoders **routes) {
         } else dispatch_semaphore_signal(t->done);
         dispatch_release(q);
     });
-    if (dispatch_semaphore_wait(t->done, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC))) {
+    if (dispatch_semaphore_wait(t->done, dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC))) { /* the app waits for this */
         if (atomic_exchange(&t->state, 2) != 1) {
             fprintf(stderr, "hengevm: video: the host's encoders don't answer\n");
             return NULL;

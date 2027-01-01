@@ -7,6 +7,8 @@ the App Store.
 | Code | Licence | Where |
 | --- | --- | --- |
 | Henge | GPL-2.0-or-later | `core/`, `devices/`, `host/`, `ios/`, `tools/` |
+| Code from [henge-ngx](https://github.com/hartlco/henge-ngx): hardware video, the shared folder's disk, TRIM and the battery | GPL-2.0-or-later | `devices/virtio_vt.*`, `devices/vt_*`, `devices/virtio_fs.*`, `devices/virtio_power.*`, parts of `devices/virtio_blk.c`, `devices/pvg_lite.c`, `host/disk.c` and `host/vm.c` |
+| Code from Henge forks: clearing the panic store (Henge pull request 142), video capabilities ([hamachi-engine](https://github.com/ushiushim0/hamachi-engine)) | GPL-2.0-or-later | `devices/virtio_blk.c`, `host/disk.c`, `devices/vt_host.c` |
 | Code from Husk | GPL-2.0-or-later | `ios/Henge/JIT/`, `HengeLog.swift`, `Native/henge-ios-jit.*`, `henge-brk.S`, `HengeJITHelper/` |
 | QEMU's vmapple AES device, as a reference | GPL-2.0-or-later | `devices/aes.c` |
 | QEMU's `tcg-apple-jit.h` | LGPL-2.1-or-later | `ios/Henge/Native/` |

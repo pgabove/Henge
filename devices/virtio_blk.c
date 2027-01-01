@@ -162,7 +162,11 @@ static int handle(HvVirtioBlk *b, HvVirtqElem *e, uint32_t *written) {
         *written = n;
         break;
     }
-    case T_APPLE_BARRIER: /* a no-op here, as in QEMU: requests complete in order */
+    case T_APPLE_BARRIER:
+        /* APFS orders its checkpoints with these. The workers' fence orders what the host's cache gets; the barrier
+           makes storage keep that order too, so an iPad that crashes can't have a later write (or hole) without the
+           earlier ones. HV_FLUSH=1: nothing, as before. */
+        if (hv_disk_flush(b->disk) != 0) status = S_IOERR;
         break;
     case T_DISCARD:
         status = discard(b, e);

@@ -6,6 +6,15 @@ Every change keeps its original author in the git history.
 
 ## Unreleased
 
+### This device's parts in macOS (experimental, each with a switch in Settings)
+Most of the code is from [henge-ngx](https://github.com/hartlco/henge-ngx), see [docs/licensing.md](docs/licensing.md).
+- **Hardware video**: macOS decodes and encodes video on this device's video chip.
+- **Shared folder as a disk**: the app's Shared folder shows in Finder as "My Shared Files", with nothing to set up.
+- **Storage given back**: space that macOS frees goes back to this device (TRIM).
+- **Battery**: the Mac's menu bar shows this device's battery, and macOS saves power on it.
+- macOS's disk now keeps the order of its writes if the device crashes or runs out of power. New installs had
+  this off.
+
 ### The screen is a Magic Trackpad 2
 - The session's trackpad is no longer a relative mouse: the engine presents it to the Mac as
   a Magic Trackpad 2 (Apple's vendor multitouch format) on the xHCI USB bus, so the guest's

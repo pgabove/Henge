@@ -179,8 +179,9 @@ int hv_disk_flush(HvDisk *d) {
         int rc;
         do rc = fcntl(d->fd, F_BARRIERFSYNC); while (rc == -1 && errno == EINTR);
         if (rc != -1) return 0;
-        if (errno != EINVAL && errno != ENOTSUP && errno != ENOTTY) return -1;
-        /* A volume without barriers (a drive in Files, say) can still do a full flush. */
+        if (errno == EIO || errno == ENOSPC) return -1;
+        /* A volume without barriers (a drive in Files, say, each with an error of its own for it) can still do a full
+           flush. */
     }
     return hv_disk_sync(d);
 }

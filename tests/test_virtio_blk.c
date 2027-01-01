@@ -143,7 +143,16 @@ static void test_root(void) {
     for (int how = 0; how < 3; how++) {
         hv_knob[HV_K_FLUSH] = how;
         CHECK(request(b, 4, 0, 0, 0, 0) == 0);
+        CHECK(request(b, 0x10000, 0, 0, 0, 0) == 0); /* Apple's barrier */
     }
+    /* A disk that can't keep the order says so, for a barrier as for a flush. */
+    int fd = b->disk->fd, pipes[2];
+    hv_knob[HV_K_FLUSH] = 0;
+    CHECK(!pipe(pipes));
+    b->disk->fd = pipes[1];
+    CHECK(request(b, 4, 0, 0, 0, 0) == 1 && request(b, 0x10000, 0, 0, 0, 0) == 1);
+    b->disk->fd = fd;
+    close(pipes[0]), close(pipes[1]);
 
     /* With flushes off there is no order between holes and writes: nothing is given back, and the Mac is not told off. */
     hv_knob[HV_K_FLUSH] = 1;
