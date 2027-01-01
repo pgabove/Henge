@@ -29,6 +29,7 @@
 #define O_NOFOLLOW_ANY 0x20000000
 #define AT_SYMLINK_NOFOLLOW_ANY 0x40000000
 #define RENAME_EXCL 4
+#define RENAME_SWAP 2
 #define IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES 0
 #define IOPOL_SCOPE_THREAD 0
 #define IOPOL_MATERIALIZE_DATALESS_FILES_ON 0
@@ -81,7 +82,7 @@ static inline int shim_fchmodat(int dir, const char *path, mode_t mode, int flag
     return r;
 }
 static inline int renameatx_np(int from, const char *a, int to, const char *b, unsigned flags) {
-    return (int)syscall(SYS_renameat2, from, a, to, b, flags & RENAME_EXCL ? 1u : 0u);
+    return (int)syscall(SYS_renameat2, from, a, to, b, flags & RENAME_EXCL ? 1u : flags & RENAME_SWAP ? 2u : 0u);
 }
 #define openat shim_openat
 #define fstatat shim_fstatat

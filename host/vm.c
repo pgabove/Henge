@@ -313,6 +313,7 @@ int hv_vm_create(const HvVmConfig *c, char *err, size_t errlen) {
     }
     if (c->installer) cfg.run_installer1 = cfg.run_installer2 = 1;
     else if (c->recovery) cfg.boot_recovery = 1;
+    cfg.bare = c->plain != 0;
     if (getenv("HV_RUN_INSTALLER")) { /* experiment: "a,b" for the two installer words */
         unsigned a = 0, b2 = 0;
         sscanf(getenv("HV_RUN_INSTALLER"), "%u,%u", &a, &b2);

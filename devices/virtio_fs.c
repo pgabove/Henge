@@ -988,7 +988,7 @@ static void do_rename(struct HvVfsTable *t, Req *r, int v2) {
     if (v2) memcpy(&flags, r->arg + 8, 4);
     const char *from = arg_str(r, &off), *to = arg_str(r, &off);
     if (!from || !to || bad_name(from) || bad_name(to)) return (void)(r->error = -22);
-    if (flags & ~1u) return (void)(r->error = -22); /* only RENAME_NOREPLACE */
+    if (flags > 2) return (void)(r->error = -22); /* RENAME_NOREPLACE or RENAME_EXCHANGE: two files change places, as in a safe save */
     if (reserved(r->in.nodeid, from) || reserved(newdir, to)) return (void)(r->error = lerr(EPERM));
     int sfd = open_dir(t, r->in.nodeid);
     if (sfd < 0) return (void)(r->error = lerr(-sfd));
@@ -997,7 +997,7 @@ static void do_rename(struct HvVfsTable *t, Req *r, int v2) {
         close_dir(t, sfd);
         return (void)(r->error = lerr(-dfd));
     }
-    int e = renameatx_np(sfd, from, dfd, to, flags & 1 ? RENAME_EXCL : 0) ? errno : 0;
+    int e = renameatx_np(sfd, from, dfd, to, flags == 1 ? RENAME_EXCL : flags == 2 ? RENAME_SWAP : 0) ? errno : 0;
     if (!e) {
         /* The node follows its new name now rather than at the guest's next lookup. */
         struct stat st;
@@ -1005,6 +1005,12 @@ static void do_rename(struct HvVfsTable *t, Req *r, int v2) {
             pthread_mutex_lock(&t->mu);
             Node *n = hash_find(t, (uint64_t)st.st_dev, st.st_ino);
             if (n) node_move(t, n, newdir, to);
+            pthread_mutex_unlock(&t->mu);
+        }
+        if (flags == 2 && !fstatat(sfd, from, &st, AT_SYMLINK_NOFOLLOW)) { /* and the other one's */
+            pthread_mutex_lock(&t->mu);
+            Node *n = hash_find(t, (uint64_t)st.st_dev, st.st_ino);
+            if (n) node_move(t, n, r->in.nodeid, from);
             pthread_mutex_unlock(&t->mu);
         }
     }
@@ -1688,6 +1694,12 @@ HvVirtioFs *hv_virtio_fs_create(HvMachine *m, struct HvPcie *bus, const char *fo
         if (folder) fprintf(stderr, "virtio-fs: can't open %s (%s); no fast shared folder\n", folder, strerror(errno));
         if (root >= 0) close(root);
         return NULL;
+    }
+    /* Every file the Mac has open there is one here, and an app starts with few. */
+    struct rlimit files;
+    if (!getrlimit(RLIMIT_NOFILE, &files) && files.rlim_cur < 4096 && files.rlim_cur < files.rlim_max) {
+        files.rlim_cur = files.rlim_max < 4096 ? files.rlim_max : 4096;
+        setrlimit(RLIMIT_NOFILE, &files);
     }
     HvVirtioFs *f = calloc(1, sizeof *f);
     struct HvVfsTable *t = calloc(1, sizeof *t);

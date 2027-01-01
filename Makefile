@@ -216,6 +216,13 @@ $(B)/test_virtio_fs: tests/test_virtio_fs.c $(B)/virtio_fs.o $(B)/virtio.o | $(B
 test-virtio-fs: $(B)/test_virtio_fs
 	$(B)/test_virtio_fs
 .PHONY: test-virtio-fs
+# TRIM and flushes of the Mac's disk, the same way.
+TESTS += $(B)/test_virtio_blk
+$(B)/test_virtio_blk: tests/test_virtio_blk.c $(B)/virtio_blk.o $(B)/virtio.o $(B)/disk.o | $(B)
+	$(CC) $(CFLAGS) tests/test_virtio_blk.c $(B)/virtio_blk.o $(B)/virtio.o $(B)/disk.o -o $@
+test-virtio-blk: $(B)/test_virtio_blk
+	$(B)/test_virtio_blk
+.PHONY: test-virtio-blk
 # Files put on a new Mac's Data volume from outside (host/apfs_add.c), and the same from the command line for the lab.
 TESTS += $(B)/test_apfs_add
 $(B)/test_apfs_add: tests/test_apfs_add.c host/apfs_add.c host/apfs_add.h | $(B)

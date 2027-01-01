@@ -283,6 +283,20 @@ static void test_files(void) {
     CHECK(call(45, sub, args, with_names(r2, 16, "again.txt", "other"), NULL, 0, NULL) == -17);
     CHECK(call(12, sub, args, with_names(&sub, 8, "again.txt", "other"), NULL, 0, NULL) == 0 && holds(at(share, "sub/other"), "abXYef"));
 
+    /* Two files change places (a safe save): each node goes with its file. */
+    uint64_t one = 0, two = 0, r3[2] = {sub, 2}; /* RENAME_EXCHANGE */
+    put(at(share, "swap-a"), "first"), put(at(share, "sub/swap-b"), "second");
+    CHECK((one = find(1, "swap-a")) && (two = find(sub, "swap-b")) && one != two);
+    CHECK(call(45, 1, args, with_names(r3, 16, "swap-a", "swap-b"), NULL, 0, NULL) == 0);
+    CHECK(holds(at(share, "swap-a"), "second") && holds(at(share, "sub/swap-b"), "first"));
+    CHECK(open_node(one, 0, 0, &fh) == 0 && read_fh(one, fh, 0, b, 64) == 5 && !memcmp(b, "first", 5));
+    release(one, fh, 0);
+    CHECK(open_node(two, 0, 0, &fh) == 0 && read_fh(two, fh, 0, b, 64) == 6 && !memcmp(b, "second", 6));
+    release(two, fh, 0);
+    r3[1] = 3;
+    CHECK(call(45, 1, args, with_names(r3, 16, "swap-a", "swap-b"), NULL, 0, NULL) == -22);
+    unlink(at(share, "swap-a")), unlink(at(share, "sub/swap-b"));
+
     /* A folder's handle stays open and is listed through again: what the iPad added since shows. */
     CHECK(open_node(1, 0, 1, &fh) == 0 && listed(1, fh, "late.txt") == 0);
     put(at(share, "late.txt"), "late");

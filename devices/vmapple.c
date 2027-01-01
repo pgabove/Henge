@@ -349,8 +349,9 @@ int hv_vmapple_create(HvVmapple *b, HvMachine *m, HvCpu *cpu, uint64_t ram_size,
     b->pcie = hv_pcie_create(m, b->gic, VMAPPLE_PCIE_ECAM, 0x10000000, VMAPPLE_PCIE_MMIO, 0x1fff0000,
                              32 + VMAPPLE_IRQ_PCIE);
     /* Same order as QEMU's documented command line: aux, root, then the NIC. */
-    /* An installer or Recovery gets the disks and devices it has always had; an ordinary start also TRIM. */
-    int ordinary = !cfg->run_installer1 && !cfg->run_installer2 && !cfg->boot_recovery;
+    /* An installer, Recovery or a macOS update gets the disks and devices it has always had; an ordinary start also
+       TRIM, video, the shared folder's disk and the battery. */
+    int ordinary = !cfg->run_installer1 && !cfg->run_installer2 && !cfg->boot_recovery && !cfg->bare;
     if (root) root->discard = ordinary;
     if (aux) aux->discard = ordinary;
     if (aux) b->aux_blk = hv_virtio_blk_create(m, b->pcie, aux, HV_VBLK_AUX);

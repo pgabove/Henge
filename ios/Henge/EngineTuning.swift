@@ -18,6 +18,19 @@ enum EngineTuning {
     /// (SessionView.followSetup).
     static let nativeTouchSeenKey = "idream.macTouchscreen.worksOn"
 
+    /// Parts of this device that the Mac gets as its own hardware. On unless switched off in Settings; the engine reads
+    /// them when a Mac starts (devices/vmapple.c). Each switch: its key, and what it sets to 0.
+    static let macVideoKey = "idream.mac.video"
+    static let macFolderKey = "idream.mac.folder"
+    static let macTrimKey = "idream.mac.trim"
+    static let macBatteryKey = "idream.mac.battery"
+    static let macParts = [(macVideoKey, "HV_VT"), (macFolderKey, "HV_FS"), (macTrimKey, "HV_DISCARD"), (macBatteryKey, "HV_POWER")]
+
+    /// Which of them the Mac was last started with, one digit each: a saved Mac only fits the same ones.
+    static var startedParts: String {
+        macParts.map { getenv($0.1).map { String(cString: $0) } == "0" ? "0" : "1" }.joined()
+    }
+
     /// How this iDream starts out on a new install: the settings the touchscreen Mac was tested with. Anything chosen
     /// in Settings wins.
     static func registerFirstSettings(_ d: UserDefaults = .standard) {
@@ -76,6 +89,9 @@ enum EngineTuning {
             env["HV_TS_MODE"] = "touch"
         } else {
             unsetenv("HV_TS_MODE")
+        }
+        for (key, name) in macParts {
+            if d.object(forKey: key) as? Bool == false { env[name] = "0" } else { unsetenv(name) }
         }
         let docs = documents ?? FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
         // GPU command trace: on while Documents/trace-on exists (it is checked every frame, so it can be toggled live).
