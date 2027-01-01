@@ -11,7 +11,7 @@
 # your certificate carries it, and the engine falls back to file-backed guest RAM
 # without it.
 
-name: Build iDream IPA
+name: Check iDream (no app to install)
 
 # Manual only (Actions tab > Build iDream IPA > Run workflow): pushes to main don't build an IPA.
 on:
@@ -69,6 +69,12 @@ jobs:
         continue-on-error: true
         timeout-minutes: 8
         run: make -k test-apfs-add test-setup
+
+      - name: Check the new parts
+        working-directory: Henge
+        continue-on-error: true
+        timeout-minutes: 10
+        run: make -k test-engine-tuning test-virtio-blk test-virtio-fs test-vm-lifecycle test-vt-direct
 
       - name: Check Full macOS Focus
         working-directory: Henge
@@ -172,11 +178,7 @@ jobs:
         working-directory: Henge
         run: zsh ios/scripts/package_ipa.sh
 
-      - name: Upload iDream IPA and version notes
-        uses: actions/upload-artifact@v4
-        with:
-          name: iDream-ipa-${{ github.sha }}
-          path: |
-            iDream-Releases/**/*.ipa
-            iDream-Releases/**/README.md
-          if-no-files-found: error
+      - name: Warnings from the new parts
+        if: always()
+        working-directory: Henge
+        run: grep -E "warning:|error:" ios/build/DerivedData.buildlog | sort | uniq | head -60 || true
