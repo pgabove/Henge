@@ -107,12 +107,15 @@ enum MacPower {
     /// For as long as a Mac is on the screen. `displayOff`: the Mac turned its display off; any touch, pointer or key
     /// from here turns it on again.
     static func follow(displayOff: Binding<Bool>) async {
-        var off = false, tick = 0
+        var off = false, tick = 0, frames = henge_vm_gpu_frames()
         displayOff.wrappedValue = false
         while !Task.isCancelled {
             if tick % 10 == 0 { tellBattery() }
             tick += 1
-            let now = henge_vm_display_off() != 0
+            // A Mac that still draws has its display on, whatever it said: never black over a working Mac.
+            let drawn = henge_vm_gpu_frames()
+            let now = henge_vm_display_off() != 0 && drawn == frames
+            frames = drawn
             if now != off {
                 off = now
                 HengeLog.log("power", "the Mac turned its display \(off ? "off" : "on")")

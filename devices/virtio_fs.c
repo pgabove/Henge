@@ -457,6 +457,24 @@ static int stat_node(struct HvVfsTable *t, uint64_t id, struct stat *st) {
     return r;
 }
 
+/* Whether an open file is still the one a node was found as. Nodes are found by name, and both sides replace files
+   (most apps save by writing a new file and renaming it over the old one): the Mac's word for the old file must not
+   change the new one. Only in the shared folder itself, whose files keep their inode for life: a FAT drive's don't.
+   The volume's own number can change when the iPad restarts, so a restored node goes by the inode alone. */
+static int same_file(struct HvVfsTable *t, uint64_t id, const struct stat *st) {
+    if (id == ROOT_ID || (uint64_t)st->st_dev != t->root_dev) return 1;
+    pthread_mutex_lock(&t->mu);
+    Node *n = node_get(t, id);
+    int same = !n || n->extra || n->ino == (uint64_t)st->st_ino;
+    pthread_mutex_unlock(&t->mu);
+    return same;
+}
+
+static int same_open_file(struct HvVfsTable *t, uint64_t id, int fd) {
+    struct stat st;
+    return !fstat(fd, &st) && same_file(t, id, &st);
+}
+
 /* The inode number the Mac sees. The Mac takes the whole share as one volume, and a folder added from another volume
    can have the same numbers as files in the shared folder, so those carry a mark of their volume in the top bits. */
 static uint64_t guest_ino(struct HvVfsTable *t, uint64_t dev, uint64_t ino) {
@@ -521,6 +539,20 @@ static Handle *handle_get(struct HvVfsTable *t, uint64_t fh) {
     return h;
 }
 
+/* Any open handle on a file, one that can write first; held until handle_put. NULL: the Mac has it closed. */
+static Handle *handle_of(struct HvVfsTable *t, uint64_t node) {
+    Handle *h = NULL;
+    pthread_mutex_lock(&t->mu);
+    for (uint64_t i = 0; i < t->nhandles; i++) {
+        Handle *x = t->handles[i];
+        if (!x || x->node != node || x->dir) continue;
+        if (!h || (h->flags & O_ACCMODE) == O_RDONLY) h = x;
+    }
+    if (h) h->refs++;
+    pthread_mutex_unlock(&t->mu);
+    return h;
+}
+
 static void handle_free(Handle *h);
 
 static void handle_put(struct HvVfsTable *t, Handle *h) {
@@ -554,7 +586,6 @@ static void handle_free(Handle *h) {
     free(h);
 }
 
-/* The handle's file, opened again by name if a restore left it closed. -errno on failure. */
 /* A file opened for the Mac's reads and writes. With HV_FS_CACHE=0 they skip the host's cache, as the Mac's own disk
    does on an iPad (host/disk.c): the Mac keeps its own copy of what it reads and writes, and on an iPad already at its
    memory limit a big copy through the shared folder would otherwise ask iPadOS for a fresh page per 16 KB. A file
@@ -564,8 +595,13 @@ static int file_fd(struct HvVfsTable *t, int fd) {
     return fd;
 }
 
+/* The handle's file, opened again by name if a restore left it closed (and only if that is still the same file).
+   -errno on failure. */
 static int handle_fd(struct HvVfsTable *t, Handle *h) {
-    if (h->fd >= 0) return h->fd;
+    pthread_mutex_lock(&t->mu);
+    int have = h->fd;
+    pthread_mutex_unlock(&t->mu);
+    if (have >= 0) return have;
     char path[PATH_MAX];
     int base, r = where(t, h->node, &base, path, sizeof path);
     if (r) return r;
@@ -573,11 +609,13 @@ static int handle_fd(struct HvVfsTable *t, Handle *h) {
     int e = errno;
     close_base(t, base);
     if (fd < 0) return -e;
+    if (!same_open_file(t, h->node, fd)) return close(fd), -ESTALE;
     pthread_mutex_lock(&t->mu);
     if (h->fd < 0) h->fd = fd, fd = -1;
+    have = h->fd;
     pthread_mutex_unlock(&t->mu);
     if (fd >= 0) close(fd);
-    return h->fd;
+    return have;
 }
 
 static int dirlist_add(DirList *l, size_t *cap, size_t *ncap, size_t *nlen, const char *name, uint64_t ino, uint64_t dev,
@@ -850,7 +888,13 @@ static void do_setattr(struct HvVfsTable *t, Req *r) {
     int base, e = where(t, r->in.nodeid, &base, path, sizeof path);
     if (e) return (void)(r->error = lerr(-e));
     Handle *h = s.valid & FATTR_FH ? handle_get(t, s.fh) : NULL;
-    setattr_with(t, r, &s, base, path, h ? handle_fd(t, h) : -1);
+    struct stat st;
+    /* Another file has the name by now (or none): the Mac means the one it has open. */
+    if (!h && (fstatat(base, path, &st, AT_SYMLINK_NOFOLLOW_ANY) ? errno == ENOENT : !same_file(t, r->in.nodeid, &st)))
+        h = handle_of(t, r->in.nodeid);
+    int fd = h ? handle_fd(t, h) : -1;
+    if (fd == -ESTALE) r->error = lerr(ESTALE);
+    else setattr_with(t, r, &s, base, path, fd);
     handle_put(t, h);
     close_base(t, base);
 }

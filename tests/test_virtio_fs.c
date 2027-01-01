@@ -464,6 +464,42 @@ static void test_inside(void) {
     outside_untouched();
 }
 
+/* Apps save by writing a new file and renaming it over the old one: what the Mac then says of the old file, still open,
+   must not change the new one, also when the iPad replaced it while the Mac was saved. */
+static void test_replaced(void) {
+    uint64_t old, fh, tmp, tfh;
+    CHECK(create(1, "doc", 02, &old, &fh) == 0 && write_fh(old, fh, 0, "OLD-OLD", 7) == 7);
+    CHECK(create(1, "doc.tmp", 02, &tmp, &tfh) == 0 && write_fh(tmp, tfh, 0, "NEW-CONTENT", 11) == 11);
+    release(tmp, tfh, 0);
+    CHECK(call(12, 1, args, with_names((uint64_t[1]){1}, 8, "doc.tmp", "doc"), NULL, 0, NULL) == 0);
+    CHECK(setattr(old, (Setattr){.valid = 1 << 3}) == 0 && holds(at(share, "doc"), "NEW-CONTENT")); /* no handle named: the open one */
+    char b[8];
+    CHECK(read_fh(old, fh, 0, b, 8) == 0);
+    release(old, fh, 0);
+    CHECK(create(1, "j", 02, &old, &fh) == 0 && call(10, 1, args, with_names(NULL, 0, "j", NULL), NULL, 0, NULL) == 0);
+    CHECK(setattr(old, (Setattr){.valid = 1 << 3, .size = 4}) == 0 && read_fh(old, fh, 0, b, 8) == 4); /* deleted and still open */
+    put(at(share, "j"), "journal");
+    CHECK(setattr(old, (Setattr){.valid = 1 << 3}) == 0 && holds(at(share, "j"), "journal"));
+    release(old, fh, 0);
+
+    put(at(share, "pages"), "version-1 of the text");
+    uint64_t pages = find(1, "pages");
+    CHECK(pages && open_node(pages, 02, 0, &fh) == 0);
+    size_t n = hv_virtio_fs_state(f, NULL, 0);
+    uint8_t *saved = malloc(n);
+    CHECK(hv_virtio_fs_state(f, saved, n) == n);
+    put(at(share, "pages.new"), "version-2 from the iPad");
+    CHECK(rename(at(share, "pages.new"), at(share, "pages")) == 0 && hv_virtio_fs_set_state(f, saved, n) == 0);
+    free(saved);
+    CHECK(write_fh(pages, fh, 0, "VERSION-1", 9) == -116 && setattr(pages, (Setattr){.valid = 1 << 3}) == -116);
+    CHECK(holds(at(share, "pages"), "version-2 from the iPad"));
+    release(pages, fh, 0);
+    CHECK((pages = find(1, "pages")) && open_node(pages, 02, 0, &fh) == 0 && write_fh(pages, fh, 0, "VERSION", 7) == 7);
+    CHECK(holds(at(share, "pages"), "VERSION-2 from the iPad"));
+    release(pages, fh, 0);
+    CHECK(!unlink(at(share, "pages")) && !unlink(at(share, "doc")) && !unlink(at(share, "j")));
+}
+
 /* A named pipe in the folder: nothing the guest does with it waits for the pipe's other end. */
 static void test_pipe(void) {
     uint64_t pipe = find(1, "pipe"), id, fh;
@@ -699,6 +735,7 @@ int main(int argc, char **argv) {
     mount_fs();
     test_files();
     test_inside();
+    test_replaced();
     test_pipe();
     test_added();
     test_state();
