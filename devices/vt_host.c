@@ -335,6 +335,31 @@ static void on_supported(VtHost *h, const Msg *m) {
     if (sup) CFRelease(sup);
 }
 
+/* What macOS asks ('dcap', VTCopyHEVCDecoderCapabilitiesDictionary and its like) before it tells a web page whether this
+   Mac plays a kind of video: unanswered, Safari said no to HEVC and AV1 although both decode. From
+   ushiushim0/hamachi-engine 59bdcfc05 (GPL-2.0-or-later). Levels up to 5.1, 4K at 60; HEVC also in 10 bits. */
+#define CAN(profile, level) "<key>" profile "</key><dict><key>VTIsHardwareAccelerated</key><true/><key>VTMaxDecodeLevel</key>" \
+    "<integer>" level "</integer><key>VTMaxPlaybackLevel</key><integer>" level "</integer>"
+#define CHROMA "<key>VTColorDepth</key><array><string>08</string></array><key>VTChromaSubsampling</key><array>" \
+    "<string>110</string><string>111</string><string>112</string></array>"
+#define CAPS(profiles, each) PLIST("<dict><key>VTSupportedProfiles</key><array>" profiles "</array>" \
+    "<key>VTPerProfileSupport</key><dict>" each "</dict></dict>")
+
+static void on_capabilities(VtHost *h, const Msg *m) {
+    uint32_t codec = 0;
+    const char *text = !has32(m, "cod", "s32", &codec) || !rest_of(h, codec) || !wanted(codec) ? NULL
+        : codec == 'hvc1' ? CAPS("<integer>1</integer><integer>2</integer>", CAN("1", "153") "</dict>" CAN("2", "153") "</dict>")
+        : codec == 'av01' ? CAPS("<integer>0</integer>", CAN("0", "13") CHROMA "</dict>")
+        : codec == 'vp09' ? CAPS("<integer>0</integer>", CAN("0", "51") CHROMA "</dict>") : NULL;
+    CFPropertyListRef caps = text ? xml(text) : NULL;
+    if (!caps) return answer(h, m, NO_DECODER);
+    Out o = start("dcap", ANSWERS, m->uuid, m->seq);
+    para_plist(&o, "dca", caps);
+    para32(&o, "ver", "u32", PROTOCOL_VERSION);
+    send_out(h, &o);
+    CFRelease(caps);
+}
+
 static CFNumberRef num(int64_t v) { return CFNumberCreate(NULL, kCFNumberSInt64Type, &v); }
 
 /* 10-bit HEVC, VP9 and AV1 come out as 'x420', everything else as '420v' (as Apple's host chooses). The stream's
@@ -680,6 +705,7 @@ int vt_host_deliver(VtHost *h, const uint8_t *msg, size_t n, IOSurfaceRef const 
         return 0;
     }
     if (!strcmp(m.type, "decs")) on_decs(h, &m);
+    else if (!strcmp(m.type, "dcap") && m.flags == ASKS) on_capabilities(h, &m);
     else if (!strcmp(m.type, "encs") && m.flags == ASKS) answer(h, &m, PROPERTY_NOT_SUPPORTED); /* no probed encoder */
     else if (!strcmp(m.type, "+dec")) on_new_decoder(h, &m);
     else if (!strcmp(m.type, "dset")) on_set(h, &m);
