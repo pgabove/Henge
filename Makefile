@@ -192,6 +192,13 @@ test-setup: $(B)/test_share_setup $(B)/share_host
 TESTS += $(B)/test_cfg_recovery
 $(B)/test_cfg_recovery: tests/test_cfg_recovery.c devices/cfg.c devices/cfg.h devices/serial.c devices/serial.h core/machine.h | $(B)
 	$(CC) $(CFLAGS) tests/test_cfg_recovery.c devices/cfg.c devices/serial.c -o $@
+# The shared folder's file system behind its queues, without a machine (its head says how to run it on Linux).
+TESTS += $(B)/test_virtio_fs
+$(B)/test_virtio_fs: tests/test_virtio_fs.c $(B)/virtio_fs.o $(B)/virtio.o | $(B)
+	$(CC) $(CFLAGS) tests/test_virtio_fs.c $(B)/virtio_fs.o $(B)/virtio.o -o $@
+test-virtio-fs: $(B)/test_virtio_fs
+	$(B)/test_virtio_fs
+.PHONY: test-virtio-fs
 # Files put on a new Mac's Data volume from outside (host/apfs_add.c), and the same from the command line for the lab.
 TESTS += $(B)/test_apfs_add
 $(B)/test_apfs_add: tests/test_apfs_add.c host/apfs_add.c host/apfs_add.h | $(B)

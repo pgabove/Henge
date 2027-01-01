@@ -88,6 +88,7 @@ int main(void) {
     setenv("HV_RAM_FILE", ram, 1);
     setenv("HV_RAM_NO_LEDGER", "1", 1);
     setenv("HV_BALLOON", "0", 1);
+    hv_virtio_fs_set_folder(dir); /* the shared folder's device, its workers and files too */
     write_file(disk, NULL, 1 << 20);
     write_file(aux, NULL, 1 << 20);
     mapping = (HengeDualMapping){.rx_addr = (uint8_t *)jit.base,
@@ -132,6 +133,7 @@ int main(void) {
         check("RAM released", hv_vm_board()->ram == NULL);
         check("RAM file closed", hv_vm_board()->ram_fd == -1);
         check("balloon released", hv_vm_board()->balloon == NULL);
+        check("shared folder released", hv_vm_board()->fs == NULL);
         check("translation metadata released", hv_vm_machine()->blocks == NULL && hv_vm_machine()->jit.base == NULL);
         check("borrowed JIT mapping retained", mapping.rx_addr == (uint8_t *)jit.base);
         check("no disk or network descriptor leak", fds() == initial_fds);
@@ -168,6 +170,19 @@ int main(void) {
         check("terminal sync fault overrides reset or paused host stop", henge_vm_state() == 2 &&
               henge_vm_exit_outcome() != (variant ? HENGE_VM_OUTCOME_HOST_STOP : HENGE_VM_OUTCOME_RESTART) &&
               strstr(henge_vm_exit_reason(), "sync"));
+    }
+    /* Recovery sees the hardware it knows: no shared folder's device. */
+    {
+        uint32_t spin = 0x14000000;
+        write_file(rom, &spin, sizeof spin);
+        for (int recovery = 1; recovery >= 0; recovery--) {
+            henge_vm_set_recovery(recovery);
+            if (henge_vm_boot(rom, disk, aux, 1, 0, 64, 2, error, sizeof error)) exit(1);
+            check("the shared folder's device, except in Recovery", (hv_vm_board()->fs != NULL) == !recovery);
+            henge_vm_stop();
+            for (int n = 0; n < 3000 && henge_vm_state() != 2; n++) usleep(1000);
+            check("stopped again", henge_vm_state() == 2);
+        }
     }
     /* Instant resume: a counter in RAM goes on from where it was saved, in this machine and in a new one. */
     {
