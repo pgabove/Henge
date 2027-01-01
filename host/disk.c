@@ -13,6 +13,8 @@
 
 int hv_disk_open(HvDisk *d, const char *path, uint64_t offset, int readonly) {
     d->wfd = -1;
+    d->discard = d->no_punch = 0;
+    d->discarded = 0;
     d->fd = open(path, readonly ? O_RDONLY : O_RDWR);
     if (d->fd < 0) return -1;
     struct stat st;
@@ -134,13 +136,51 @@ int hv_disk_sync(HvDisk *d) {
     return rc;
 }
 
+/* hv_disk_discard, hv_disk_zero and the fallback in hv_disk_flush: from hartlco/henge-ngx and Leviidev/Henge's pull
+   request 142 (GPL-2.0-or-later), adapted for iDream. */
+int hv_disk_discard(HvDisk *d, uint64_t off, uint64_t len) {
+    if (d->readonly || off > d->size || len > d->size - off) return -1;
+    if (__atomic_load_n(&d->no_punch, __ATOMIC_RELAXED) || !len) return 0;
+#ifdef F_PUNCHHOLE
+    const uint64_t block = 4096; /* APFS on macOS and iOS; F_PUNCHHOLE wants whole blocks */
+    uint64_t start = (d->offset + off + block - 1) / block * block, end = (d->offset + off + len) / block * block;
+    if (end <= start) return 0;
+    fpunchhole_t hole = {.fp_offset = (off_t)start, .fp_length = (off_t)(end - start)};
+    int r;
+    do r = fcntl(d->fd, F_PUNCHHOLE, &hole);
+    while (r == -1 && errno == EINTR);
+    if (r == 0) __atomic_fetch_add(&d->discarded, end - start, __ATOMIC_RELAXED);
+    else if (errno == ENOTSUP || errno == EINVAL || errno == ENOTTY) __atomic_store_n(&d->no_punch, 1, __ATOMIC_RELAXED);
+#else
+    __atomic_store_n(&d->no_punch, 1, __ATOMIC_RELAXED);
+#endif
+    return 0;
+}
+
+int hv_disk_zero(HvDisk *d, uint64_t off, uint64_t len) {
+    static const uint8_t zeros[64 << 10];
+    if (d->readonly || off > d->size || len > d->size - off) return -1;
+    while (len) {
+        uint64_t n = len > sizeof zeros ? sizeof zeros : len;
+        if (hv_disk_write(d, off, zeros, n) != 0) return -1;
+        off += n;
+        len -= n;
+    }
+    return 0;
+}
+
 /* HV_FLUSH: 0 fsync; 1 nothing here, what was written is safe in the host's cache as long as the
-   host runs; 2 fcntl(F_BARRIERFSYNC). */
+   host runs; 2 fcntl(F_BARRIERFSYNC), which keeps the guest's order on storage across a host crash. */
 int hv_disk_flush(HvDisk *d) {
     if (d->readonly) return 0;
-    switch (hv_knob[HV_K_FLUSH]) {
-    case 1: return 0;
-    case 2: return fcntl(d->fd, F_BARRIERFSYNC) == -1 ? -1 : 0;
-    default: return hv_disk_sync(d);
+    int policy = hv_knob[HV_K_FLUSH];
+    if (policy == 1) return 0;
+    if (policy == 2) {
+        int rc;
+        do rc = fcntl(d->fd, F_BARRIERFSYNC); while (rc == -1 && errno == EINTR);
+        if (rc != -1) return 0;
+        if (errno != EINVAL && errno != ENOTSUP && errno != ENOTTY) return -1;
+        /* A volume without barriers (a drive in Files, say) can still do a full flush. */
     }
+    return hv_disk_sync(d);
 }

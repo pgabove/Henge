@@ -256,6 +256,10 @@ uint64_t hv_vm_gpu_frames(void) {
     return pvg ? hv_pvg_lite_gpu_frames(pvg) : 0;
 }
 
+int hv_vm_display_off(void) {
+    return hv_pvg_lite_display_off(atomic_load_explicit(&display_pvg, memory_order_acquire));
+}
+
 int hv_vm_create(const HvVmConfig *c, char *err, size_t errlen) {
     if (machine_created) return fail(err, errlen, "The previous machine has not been released.");
     if (primary_started) {
@@ -711,6 +715,21 @@ static int rctrl_user, rctrl_click;
 static int left_user, left_click, left_sent; /* only the pointer queue touches these */
 static _Atomic int pending_move_dx, pending_move_dy, move_scheduled;
 
+/* The Mac turns its display off after some idle minutes (2 on battery, devices/virtio_power.c). macOS takes a click
+   or a key as activity that turns it on again, but not the virtio mouse's moves nor the trackpad's scrolling: so while
+   the display is off, input from here first taps F20 on the USB keyboard (a key nothing uses), at most twice a second.
+   From hartlco/henge-ngx (GPL-2.0-or-later). */
+#define HID_F20 0x6f
+static void wake_display(void) {
+    HvPvgLite *pvg = atomic_load_explicit(&display_pvg, memory_order_acquire);
+    if (!pvg || !hv_pvg_lite_display_off(pvg) || atomic_load(&input_stopping)) return;
+    static _Atomic uint64_t last;
+    uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW), was = atomic_load(&last);
+    if (now - was < NSEC_PER_SEC / 2 || !atomic_compare_exchange_strong(&last, &was, now)) return;
+    hv_xhci_key(board.usb, HID_F20, 1); /* two reports, read in turn */
+    hv_xhci_key(board.usb, HID_F20, 0);
+}
+
 static dispatch_queue_t pointer_queue(void) {
     static dispatch_queue_t q;
     static dispatch_once_t once;
@@ -771,6 +790,7 @@ static void move_now(void *ctx) {
 
 void hv_vm_mouse_move(int dx, int dy) {
     if (!dx && !dy) return;
+    wake_display();
     atomic_fetch_add(&pending_move_dx, dx);
     atomic_fetch_add(&pending_move_dy, dy);
     if (!atomic_exchange(&move_scheduled, 1)) {
@@ -821,6 +841,7 @@ static void button_now(void *ctx) {
 
 void hv_vm_mouse_button(int button, int down) {
     if (button < 0 || button > 2) return;
+    wake_display();
     dispatch_async_f(pointer_queue(), (void *)(intptr_t)(button << 1 | !!down), button_now);
 }
 
@@ -831,6 +852,7 @@ void hv_vm_mouse_hwheel(int dx) { hv_vm_mouse_scroll(dx, 0); }
 
 void hv_vm_mouse_scroll(int dx, int dy) {
     if (atomic_load(&input_stopping) || (!dx && !dy)) return;
+    wake_display();
     hv_xhci_scroll(board.usb, dx, dy);
 }
 
@@ -839,6 +861,7 @@ void hv_vm_set_cursor_style(int scale, int sharp) {
 }
 
 void hv_vm_touch(int id, int phase, int x, int y, uint32_t ts_ms) {
+    wake_display();
     if (x < 0) x = 0;
     if (x > HV_TP_SENSOR_X) x = HV_TP_SENSOR_X;
     if (y < 0) y = 0;
@@ -848,16 +871,23 @@ void hv_vm_touch(int id, int phase, int x, int y, uint32_t ts_ms) {
 
 void hv_vm_touch_frame(uint32_t ts_ms) { hv_xhci_touch_frame(board.usb, ts_ms); }
 
-void hv_vm_ts_touch(int id, int phase, int x, int y, uint32_t ts_ms) { hv_xhci_ts_touch(board.usb, id, phase, x, y, ts_ms); }
+void hv_vm_ts_touch(int id, int phase, int x, int y, uint32_t ts_ms) {
+    wake_display();
+    hv_xhci_ts_touch(board.usb, id, phase, x, y, ts_ms);
+}
 void hv_vm_ts_frame(uint32_t ts_ms) { hv_xhci_ts_frame(board.usb, ts_ms); }
 void hv_vm_ts_release_all(uint32_t ts_ms) { hv_xhci_ts_release_all(board.usb, ts_ms); }
 int hv_vm_ts_mode(void) { return hv_xhci_ts_mode(board.usb); }
 void hv_vm_ts_force_touch(int on) { hv_xhci_ts_force_touch(board.usb, on); }
 int hv_vm_ts_plug(int in, int plain) { return hv_xhci_ts_plug(board.usb, in, plain); }
 
-void hv_vm_touch_button(int down) { hv_xhci_touch_button(board.usb, down); }
+void hv_vm_touch_button(int down) {
+    wake_display();
+    hv_xhci_touch_button(board.usb, down);
+}
 
 void hv_vm_absolute_pointer(int px, int py, int buttons) {
+    wake_display();
     hv_xhci_absolute(board.usb, px, py, (unsigned)buttons);
 }
 

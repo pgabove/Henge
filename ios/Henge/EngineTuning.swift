@@ -62,12 +62,12 @@ enum EngineTuning {
         } else if d.object(forKey: wfiSpinKey) == nil {
             env["HV_WFI_SPIN"] = "20"
         }
-        if d.object(forKey: fastFlushKey) as? Bool == false { env["HV_FLUSH"] = "0" }
-        else if d.object(forKey: fastFlushKey) == nil { env["HV_FLUSH"] = "1" }
 #else
         if d.bool(forKey: wfiSpinKey) { env["HV_WFI_SPIN"] = "50" }
-        if d.object(forKey: fastFlushKey) as? Bool == false { env["HV_FLUSH"] = "0" }
 #endif
+        // Never 1 from here (the Mac's flushes do nothing): an iPad that crashes or runs out of power could then keep
+        // newer disk writes and lose older ones, and macOS's disk would be damaged. TRIM relies on the order too.
+        if d.object(forKey: fastFlushKey) as? Bool == false { env["HV_FLUSH"] = "0" }
         if d.bool(forKey: pCoreQosKey) { env["HV_QOS"] = "ui" }
         if d.bool(forKey: macTouchscreenKey) && d.bool(forKey: macTouchscreenForceKey) {
             env["HV_TS_MODE"] = "touch"

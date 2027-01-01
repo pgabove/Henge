@@ -25,6 +25,7 @@ enum Sharing {
         let socket = (NSTemporaryDirectory() as NSString).appendingPathComponent("s.sock")
         henge_vm_share(folder.path, socket, Bundle.main.path(forResource: "henge-agent", ofType: "gz"))
         tellTimeZone()
+        Task { @MainActor in MacPower.tellBattery() }
     }
 
     /// The iPad's time zone, for the Mac's own setup (MacSetup.swift): before a start, and whenever it changes.
@@ -81,6 +82,71 @@ enum Sharing {
     }
 }
 
+
+/// This device's battery, which the Mac shows as its own in the menu bar and in Battery settings (devices/virtio_power.c),
+/// and the Mac's display, which macOS turns off after some idle minutes: 2 on battery, like a MacBook.
+/// From hartlco/henge-ngx (GPL-2.0-or-later), adapted for iDream.
+@MainActor
+enum MacPower {
+    /// The Mac turned its display off or on (userInfo["off"]: Bool). Any touch, pointer or key from here turns it on again.
+    static let displayChanged = Notification.Name("idream.macDisplayChanged")
+    private static var logged = ""
+
+    static func tellBattery() {
+        let device = UIDevice.current
+        device.isBatteryMonitoringEnabled = true
+        let state = device.batteryState
+        guard state != .unknown, device.batteryLevel >= 0 else { return } // the Mac is then told "plugged in and full"
+        let percent = exactPercent ?? Double(device.batteryLevel) * 100
+        henge_vm_set_battery(percent, state == .unplugged ? 0 : 1, state == .charging ? 1 : 0, state == .full ? 1 : 0)
+        let now = "\(Int(percent.rounded()))%, \(state == .unplugged ? "on battery" : "plugged in")"
+        if now != logged {
+            logged = now
+            HengeLog.log("power", "battery: \(now)")
+        }
+    }
+
+    /// For as long as a Mac is on the screen.
+    static func follow() async {
+        var off = false, tick = 0
+        while !Task.isCancelled {
+            if tick % 10 == 0 { tellBattery() }
+            tick += 1
+            let now = henge_vm_display_off() != 0
+            if now != off {
+                off = now
+                HengeLog.log("power", "the Mac turned its display \(off ? "off" : "on")")
+                NotificationCenter.default.post(name: displayChanged, object: nil, userInfo: ["off": off])
+            }
+            try? await Task.sleep(nanoseconds: 500_000_000)
+        }
+    }
+
+    private typealias CopyInfo = @convention(c) () -> Unmanaged<CFTypeRef>?
+    private typealias CopyList = @convention(c) (CFTypeRef) -> Unmanaged<CFArray>?
+    private typealias Describe = @convention(c) (CFTypeRef, CFTypeRef) -> Unmanaged<CFDictionary>?
+
+    private static let calls: (CopyInfo, CopyList, Describe)? = {
+        guard let kit = dlopen("/System/Library/Frameworks/IOKit.framework/IOKit", RTLD_LAZY),
+              let info = dlsym(kit, "IOPSCopyPowerSourcesInfo"), let list = dlsym(kit, "IOPSCopyPowerSourcesList"),
+              let describe = dlsym(kit, "IOPSGetPowerSourceDescription") else { return nil }
+        return (unsafeBitCast(info, to: CopyInfo.self), unsafeBitCast(list, to: CopyList.self), unsafeBitCast(describe, to: Describe.self))
+    }()
+
+    /// The charge to the percent, as the status bar shows it: UIDevice.batteryLevel comes in steps of 5. IOKit's power
+    /// source description has it; looked up at run time, and nil (UIDevice then) where it isn't there or says nothing.
+    private static var exactPercent: Double? {
+        guard let (copyInfo, copyList, describe) = calls, let info = copyInfo()?.takeRetainedValue(),
+              let sources = copyList(info)?.takeRetainedValue() as? [CFTypeRef] else { return nil }
+        for source in sources {
+            guard let found = describe(info, source)?.takeUnretainedValue() as? [String: Any],
+                  let current = (found["Current Capacity"] as? NSNumber)?.doubleValue,
+                  let maximum = (found["Max Capacity"] as? NSNumber)?.doubleValue, maximum > 0 else { continue }
+            return min(100, max(0, current * 100 / maximum))
+        }
+        return nil
+    }
+}
 
 /// Forwards live iPad GPS coordinates into host/share.c for the guest Location agent.
 final class LocationForwarder: NSObject, CLLocationManagerDelegate {

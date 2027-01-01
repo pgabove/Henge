@@ -22,6 +22,7 @@
 #include "snapshot.h"
 #include "audio_mac.h"
 #include "xhci.h"
+#include "virtio_power.h"
 
 #include <fcntl.h>
 #include <errno.h>
@@ -441,6 +442,7 @@ void henge_vm_share(const char *folder, const char *socket_path, const char *age
     hv_share_set_touch_plug(touch_plug);
     if (hv_share_start(folder, socket_path, agent) == 0) hv_net_set_share_socket(socket_path);
 }
+void henge_vm_set_battery(double percent, int plugged, int charging, int full) { hv_power_set(percent, plugged, charging, full); }
 void henge_share_set_clipboard(const char *text) { hv_share_set_clipboard(text); }
 char *henge_share_take_clipboard(void) { return hv_share_take_clipboard(); }
 long henge_share_agent_seen(void) { return hv_share_agent_seen(); }
@@ -603,6 +605,12 @@ void henge_vm_set_display_layer(void *layer) {
     /* vm.c serializes this with unpublishing the old display before free.
        Main-thread layer detachment need not wait for disk/GPU teardown. */
     hv_vm_set_display_layer(layer);
+}
+int henge_vm_display_off(void) {
+    if (!lock_running()) return 0;
+    int off = hv_vm_display_off();
+    pthread_rwlock_unlock(&api_lock);
+    return off;
 }
 uint64_t henge_vm_gpu_frames(void) {
     if (!lock_running()) return 0;

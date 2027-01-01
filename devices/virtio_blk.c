@@ -11,16 +11,29 @@
 #define F_RO (1ull << 5)
 #define F_BLK_SIZE (1ull << 6)
 #define F_FLUSH (1ull << 9)
+#define F_DISCARD (1ull << 13)
 
 #define T_IN 0
 #define T_OUT 1
 #define T_FLUSH 4
 #define T_GET_ID 8
+#define T_DISCARD 11
 #define T_APPLE_BARRIER 0x10000
 
 #define S_OK 0
 #define S_IOERR 1
 #define S_UNSUPP 2
+
+/* Discard (TRIM), from hartlco/henge-ngx (GPL-2.0-or-later), adapted for iDream. Apple's driver
+   (AppleVirtIOBlockStorageDevice::doUnmapExtents) sends type 11 with 16-byte extents when the device offers F_DISCARD,
+   reading max_discard_sectors and max_discard_seg from the config. On the root disk the space goes back to the host
+   (hv_disk_discard), so files deleted in macOS stop taking the iPad's storage. The aux disk is small, and macOS
+   clears its panic store there this way: that range is written as zeros, or an old panic is reported at every start.
+   HV_DISCARD=0: not offered. With HV_FLUSH=1 the host keeps no order between what the guest wrote and the holes, so
+   after an iPad crash a hole could be on storage before the records that stopped using the blocks: no holes then. */
+#define DISCARD_MAX_SECTORS (1u << 22) /* 2 GB per extent */
+#define DISCARD_MAX_SEG 64
+#define DISCARD_ALIGN_SECTORS 8 /* 4 KB, a host block */
 
 /* Each descriptor is a separate guest buffer, but their disk offsets are consecutive. */
 static int seg_read(HvVirtioBlk *b, const HvVirtqElem *e, uint64_t disk_off, uint32_t len) {
@@ -82,6 +95,42 @@ static uint64_t readable(const HvVirtqElem *e) {
     return n;
 }
 
+static const char *disk_name(const HvVirtioBlk *b) { return b->disk->offset ? "aux" : "root"; }
+
+static uint8_t discard(HvVirtioBlk *b, const HvVirtqElem *e) {
+    HvVirtio *v = &b->vio;
+    HvDisk *d = b->disk;
+    uint64_t rlen = readable(e), sectors = d->size / 512;
+    if (!(v->driver_features & F_DISCARD) || rlen < 16 + 16 || rlen % 16 || (rlen - 16) / 16 > DISCARD_MAX_SEG) return S_UNSUPP;
+    struct { uint64_t sector; uint32_t sectors, flags; } x[DISCARD_MAX_SEG];
+    uint32_t n = (uint32_t)(rlen - 16) / 16;
+    if (hv_virtq_read(v, e, 16, x, n * 16) != n * 16) return S_IOERR;
+    /* All of them are looked at before any is done. */
+    for (uint32_t i = 0; i < n; i++) {
+        if (x[i].flags) return S_UNSUPP; /* the unmap flag belongs to write-zeroes, not offered */
+        if (x[i].sector > sectors || x[i].sectors > sectors - x[i].sector) return S_IOERR;
+    }
+    for (uint32_t i = 0; i < n; i++) {
+        /* A restore (its clean_nand step) erases the whole disk in one extent of 134217727 sectors, past
+           max_discard_sectors. Failing that request left the restore waiting for ever, so any length within the disk
+           is taken, in pieces of the advertised size. */
+        uint64_t off = x[i].sector * 512, left = (uint64_t)x[i].sectors * 512;
+        while (left) {
+            uint64_t piece = left < (uint64_t)DISCARD_MAX_SECTORS * 512 ? left : (uint64_t)DISCARD_MAX_SECTORS * 512;
+            if (b->variant == HV_VBLK_AUX) {
+                if (hv_disk_zero(d, off, piece) != 0) return S_IOERR;
+            } else if (hv_knob[HV_K_FLUSH] != 1 && hv_disk_discard(d, off, piece) != 0) return S_IOERR;
+            off += piece, left -= piece;
+        }
+    }
+    uint64_t gone = __atomic_load_n(&d->discarded, __ATOMIC_RELAXED), step = gone >> 28, seen = __atomic_load_n(&b->discard_logged, __ATOMIC_RELAXED);
+    if (step > seen && __atomic_compare_exchange_n(&b->discard_logged, &seen, step, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED))
+        fprintf(stderr, "virtio-blk %s: %llu MB given back to the host's storage (discards)\n", disk_name(b), (unsigned long long)(gone >> 20));
+    if (__atomic_load_n(&d->no_punch, __ATOMIC_RELAXED) && !__atomic_exchange_n(&b->discard_unsupported, 1, __ATOMIC_RELAXED))
+        fprintf(stderr, "virtio-blk %s: the host's file system cannot give space back; discards are ignored\n", disk_name(b));
+    return S_OK;
+}
+
 /* Worker thread. */
 static int handle(HvVirtioBlk *b, HvVirtqElem *e, uint32_t *written) {
     HvVirtio *v = &b->vio;
@@ -114,6 +163,9 @@ static int handle(HvVirtioBlk *b, HvVirtqElem *e, uint32_t *written) {
         break;
     }
     case T_APPLE_BARRIER: /* a no-op here, as in QEMU: requests complete in order */
+        break;
+    case T_DISCARD:
+        status = discard(b, e);
         break;
     default:
         status = S_UNSUPP;
@@ -296,7 +348,9 @@ HvVirtioBlk *hv_virtio_blk_create(HvMachine *m, HvPcie *bus, HvDisk *disk, int a
     HvVirtioBlk *b = calloc(1, sizeof *b);
     if (!b) return NULL;
     HvVirtio *v = &b->vio;
-    hv_virtio_init(v, m, 2, 0x010000, 1, F_SEG_MAX | F_BLK_SIZE | F_FLUSH | (disk->readonly ? F_RO : 0));
+    b->variant = apple_variant;
+    int trim = disk->discard && !disk->readonly && !(getenv("HV_DISCARD") && !atoi(getenv("HV_DISCARD")));
+    hv_virtio_init(v, m, 2, 0x010000, 1, F_SEG_MAX | F_BLK_SIZE | F_FLUSH | (disk->readonly ? F_RO : 0) | (trim ? F_DISCARD : 0));
     v->dev = b;
     v->notify = notify;
     b->disk = disk;
@@ -326,6 +380,12 @@ HvVirtioBlk *hv_virtio_blk_create(HvMachine *m, HvPcie *bus, HvDisk *disk, int a
     memcpy(v->config + 12, &seg_max, 4);
     memcpy(v->config + 20, &blk_size, 4);
     memcpy(v->config + 34, &num_queues, 2);
+    if (trim) {
+        uint32_t max_sectors = DISCARD_MAX_SECTORS, max_seg = DISCARD_MAX_SEG, align = apple_variant == HV_VBLK_AUX ? 1 : DISCARD_ALIGN_SECTORS;
+        memcpy(v->config + 36, &max_sectors, 4);
+        memcpy(v->config + 40, &max_seg, 4);
+        memcpy(v->config + 44, &align, 4);
+    }
     memcpy(v->config + 60, &apple_type, 4);
     v->config_len = 96;
     if (apple_variant) {

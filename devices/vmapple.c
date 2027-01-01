@@ -15,6 +15,7 @@
 #include <sys/mman.h>
 #include <unistd.h>
 #include <time.h>
+#include <TargetConditionals.h>
 
 #include "timer.h"
 
@@ -259,6 +260,7 @@ static uint64_t tick_locked(HvMachine *m, HvCpu *cpu) {
     hv_virtio_snd_poll(b->snd);
     hv_virtio_usb_poll(b->vusb);
     hv_virtio_balloon_poll(b->balloon);
+    hv_virtio_power_poll(b->power);
     hv_bdif_poll(b->bdif);
     return deadline; /* every GIC state change already updated the CPU's lines */
 }
@@ -345,6 +347,10 @@ int hv_vmapple_create(HvVmapple *b, HvMachine *m, HvCpu *cpu, uint64_t ram_size,
     b->pcie = hv_pcie_create(m, b->gic, VMAPPLE_PCIE_ECAM, 0x10000000, VMAPPLE_PCIE_MMIO, 0x1fff0000,
                              32 + VMAPPLE_IRQ_PCIE);
     /* Same order as QEMU's documented command line: aux, root, then the NIC. */
+    /* An installer or Recovery gets the disks and devices it has always had; an ordinary start also TRIM. */
+    int ordinary = !cfg->run_installer1 && !cfg->run_installer2 && !cfg->boot_recovery;
+    if (root) root->discard = ordinary;
+    if (aux) aux->discard = ordinary;
     if (aux) b->aux_blk = hv_virtio_blk_create(m, b->pcie, aux, HV_VBLK_AUX);
     if (root) b->root_blk = hv_virtio_blk_create(m, b->pcie, root, HV_VBLK_ROOT);
     if (mac) b->net = hv_virtio_net_create(m, b->pcie, mac);
@@ -360,6 +366,13 @@ int hv_vmapple_create(HvVmapple *b, HvMachine *m, HvCpu *cpu, uint64_t ram_size,
         b->balloon = hv_virtio_balloon_create(m, b->pcie, b->ram, VMAPPLE_MEM, ram_size, b->ram_fd);
         hv_virtio_balloon_set_target(b->balloon, (uint64_t)atoll(getenv("HV_BALLOON")) << 20);
     }
+    /* The host's battery as the Mac's own (devices/virtio_power.c): on an iPad always, on a Mac only with HV_BATTERY or
+       HV_BATTERY_FILE (lab). HV_POWER=0 leaves it out. */
+    int battery = hv_power_from_env();
+#if TARGET_OS_IPHONE
+    battery = 1;
+#endif
+    if (battery && ordinary && !(getenv("HV_POWER") && !atoi(getenv("HV_POWER")))) b->power = hv_virtio_power_create(m, b->pcie);
     /* Installer boots (the ROM goes to DFU) get the USB device port, as VZ gives it. */
     if (cfg->run_installer1 || cfg->run_installer2) {
         b->vusb = hv_virtio_usb_create(m, b->pcie);
@@ -406,6 +419,7 @@ void hv_vmapple_destroy(HvVmapple *b) {
     }
     if (b->snd) { free(b->snd->ring); free(b->snd->rx_ring); free(b->snd); }
     free(b->balloon);
+    free(b->power);
     if (b->keyboard) { pthread_mutex_destroy(&b->keyboard->mu); free(b->keyboard); }
     if (b->mouse) { pthread_mutex_destroy(&b->mouse->mu); free(b->mouse); }
     if (b->usb) { pthread_mutex_destroy(&b->usb->mu); free(b->usb->cam_buf); free(b->usb); }
