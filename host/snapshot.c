@@ -107,6 +107,7 @@ static uint64_t fingerprint(void) {
     MIX(sizeof(HvVirtio)), MIX(sizeof(HvVirtq)), MIX(sizeof(HvVirtioSnd)), MIX(sizeof(HvVirtioInput));
     MIX(sizeof(HvVirtioBalloon)), MIX(sizeof(HvPciDev)), MIX(sizeof(HvPcie)), MIX(sizeof(HvAes)), MIX(sizeof(HvBdif));
     MIX(sizeof(HvPl011)), MIX(sizeof(HvPl031)), MIX(sizeof(HvPl061)), MIX(sizeof(HvVmapple));
+    MIX(sizeof(HvVirtioVt));
     MIX(hv_pvg_lite_state(NULL, NULL, 0)), MIX(CHUNK_PAGES), MIX(PAGE);
 #undef MIX
     return f;
@@ -479,6 +480,7 @@ static int load_virtio(R *r, uint32_t tag, HvVirtio *v) {
 #define VSND TAG('V', 'S', 'N', 'D')
 #define VBAL TAG('V', 'B', 'A', 'L')
 #define VINP TAG('V', 'I', 'N', 'P')
+#define VVTB TAG('V', 'V', 'T', 'B')
 #define XHCI TAG('X', 'H', 'C', 'I')
 
 static void save_devices(W *w, HvVmapple *b) {
@@ -511,6 +513,11 @@ static void save_devices(W *w, HvVmapple *b) {
         save_virtio(w, VBAL, &b->balloon->vio);
         w_section(w, VBAL, RANGE(b->balloon, target, told_pattern));
     }
+    /* The video device: whether there is one (macOS goes on with the devices it found when it booted), and its rings.
+       Its sessions are not saved: a loaded Mac is told they are gone (hv_virtio_vt_restored). */
+    uint8_t vt = b->vt != NULL;
+    w_section(w, VVTB, &vt, 1);
+    if (b->vt) save_virtio(w, VVTB, &b->vt->vio);
     HvVirtioInput *in[2] = {b->keyboard, b->mouse};
     for (int i = 0; i < 2; i++)
         if (in[i]) {
@@ -568,6 +575,14 @@ static int load_devices(R *r, HvVmapple *b, void **display, uint64_t *display_le
         d->underruns = wc[2], d->xfers = wc[3];
     }
     if (b->balloon && (load_virtio(r, VBAL, &b->balloon->vio) || R_RANGE(r, VBAL, b->balloon, target, told_pattern))) return -1;
+    uint8_t vt = 0;
+    if (r_section(r, VVTB, &vt, 1)) return -1;
+    if (vt != (b->vt != NULL)) {
+        fprintf(stderr, "hengevm: snapshot: the Mac was saved %s the video device and this start has it %s\n",
+                vt ? "with" : "without", vt ? "left out" : "in");
+        return r->err = EINVAL, -1;
+    }
+    if (b->vt && load_virtio(r, VVTB, &b->vt->vio)) return -1;
     HvVirtioInput *in[2] = {b->keyboard, b->mouse};
     for (int i = 0; i < 2; i++)
         if (in[i] && (load_virtio(r, VINP, &in[i]->vio) || R_RANGE(r, VINP, in[i], ring, dropped))) return -1;
@@ -757,6 +772,7 @@ int hv_snapshot_restore(const char *path, const char *ident, char *err, size_t e
     }
     hv_gicv3_update(b->gic);
     if (b->snd) hv_virtio_snd_resume(b->snd);
+    hv_virtio_vt_restored(b->vt);
     clock_gettime(CLOCK_MONOTONIC, &t1);
     fprintf(stderr, "hengevm: snapshot: restored a Mac saved %lld s ago, in %.2f s (reading RAM %.2f s, decompressing %.2f s alongside)\n",
             (long long)(time(NULL) - h.saved_at), (double)(t1.tv_sec - t0.tv_sec) + (double)(t1.tv_nsec - t0.tv_nsec) * 1e-9,
