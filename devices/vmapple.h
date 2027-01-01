@@ -12,6 +12,7 @@
 #include "pl061.h"
 #include "pl031.h"
 #include "virtio_blk.h"
+#include "virtio_fs.h"
 #include "virtio_input.h"
 #include "virtio_usb.h"
 #include "xhci.h"
@@ -65,6 +66,7 @@ typedef struct HvVmapple {
     struct HvPvgLite *pvg;   /* our own graphics device (the Mac replaces it with the framework) */
     HvVirtioBlk *aux_blk, *root_blk;
     HvVirtioNet *net;
+    HvVirtioFs *fs;          /* the shared folder as a disk macOS mounts by itself; NULL without one, or HV_FS=0 */
     HvVirtioSnd *snd;
     HvVirtioBalloon *balloon; /* HV_BALLOON=MB (the first target; 0 = none yet) adds it; off by default until tried on a phone */
     HvVirtioInput *keyboard, *mouse;

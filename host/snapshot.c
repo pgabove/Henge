@@ -106,6 +106,7 @@ static uint64_t fingerprint(void) {
     MIX(sizeof(HvXhci)), MIX(offsetof(HvXhci, usbcmd)), MIX(offsetof(HvXhci, mu)), MIX(offsetof(HvXhci, reports));
     MIX(sizeof(HvVirtio)), MIX(sizeof(HvVirtq)), MIX(sizeof(HvVirtioSnd)), MIX(sizeof(HvVirtioInput));
     MIX(sizeof(HvVirtioBalloon)), MIX(sizeof(HvPciDev)), MIX(sizeof(HvPcie)), MIX(sizeof(HvAes)), MIX(sizeof(HvBdif));
+    MIX(sizeof(HvVirtioFs));
     MIX(sizeof(HvPl011)), MIX(sizeof(HvPl031)), MIX(sizeof(HvPl061)), MIX(sizeof(HvVmapple));
     MIX(hv_pvg_lite_state(NULL, NULL, 0)), MIX(CHUNK_PAGES), MIX(PAGE);
 #undef MIX
@@ -478,8 +479,11 @@ static int load_virtio(R *r, uint32_t tag, HvVirtio *v) {
 #define VNET TAG('V', 'N', 'E', 'T')
 #define VSND TAG('V', 'S', 'N', 'D')
 #define VBAL TAG('V', 'B', 'A', 'L')
+#define VVFS TAG('V', 'V', 'F', 'S')
 #define VINP TAG('V', 'I', 'N', 'P')
 #define XHCI TAG('X', 'H', 'C', 'I')
+
+#define MAX_FS_STATE (256ull << 20)
 
 static void save_devices(W *w, HvVmapple *b) {
     w_section(w, TAG('B', 'O', 'R', 'D'), b->avp_rtc, sizeof b->avp_rtc);
@@ -510,6 +514,18 @@ static void save_devices(W *w, HvVmapple *b) {
     if (b->balloon) {
         save_virtio(w, VBAL, &b->balloon->vio);
         w_section(w, VBAL, RANGE(b->balloon, target, told_pattern));
+    }
+    /* The shared folder's file system: whether there is one, its rings, and the files the guest holds (nodes and open
+       handles; the files are opened again by name). */
+    uint8_t fs = b->fs != NULL;
+    w_section(w, VVFS, &fs, 1);
+    if (b->fs) {
+        save_virtio(w, VVFS, &b->fs->vio);
+        size_t fn = hv_virtio_fs_state(b->fs, NULL, 0);
+        uint8_t *fb = fn <= MAX_FS_STATE ? malloc(fn) : NULL;
+        if (fb && hv_virtio_fs_state(b->fs, fb, fn) == fn) w_section(w, VVFS, fb, fn);
+        else if (!w->err) w->err = fb ? EIO : ENOMEM;
+        free(fb);
     }
     HvVirtioInput *in[2] = {b->keyboard, b->mouse};
     for (int i = 0; i < 2; i++)
@@ -568,6 +584,20 @@ static int load_devices(R *r, HvVmapple *b, void **display, uint64_t *display_le
         d->underruns = wc[2], d->xfers = wc[3];
     }
     if (b->balloon && (load_virtio(r, VBAL, &b->balloon->vio) || R_RANGE(r, VBAL, b->balloon, target, told_pattern))) return -1;
+    uint8_t fs = 0;
+    if (r_section(r, VVFS, &fs, 1)) return -1;
+    if (fs != (b->fs != NULL)) { /* the Mac's driver goes on with the device it had, or without one */
+        fprintf(stderr, "hengevm: snapshot: the Mac was saved %s the shared folder's device\n", fs ? "with" : "without");
+        return r->err = EINVAL, -1;
+    }
+    if (b->fs) {
+        void *fb = NULL;
+        uint64_t fn = 0;
+        if (load_virtio(r, VVFS, &b->fs->vio) || r_section_any(r, VVFS, &fb, &fn, MAX_FS_STATE)) return free(fb), -1;
+        int fs_bad = hv_virtio_fs_set_state(b->fs, fb, (size_t)fn);
+        free(fb);
+        if (fs_bad) return r->err = EINVAL, -1;
+    }
     HvVirtioInput *in[2] = {b->keyboard, b->mouse};
     for (int i = 0; i < 2; i++)
         if (in[i] && (load_virtio(r, VINP, &in[i]->vio) || R_RANGE(r, VINP, in[i], ring, dropped))) return -1;
