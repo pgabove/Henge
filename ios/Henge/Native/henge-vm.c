@@ -441,6 +441,7 @@ static int touch_plug(int in, int plain) {
 void henge_vm_share(const char *folder, const char *socket_path, const char *agent) {
     hv_share_set_touch_plug(touch_plug);
     if (hv_share_start(folder, socket_path, agent) == 0) hv_net_set_share_socket(socket_path);
+    hv_virtio_fs_set_folder(folder); /* the Mac also gets the folder as a disk of its own (devices/virtio_fs.c) */
 }
 void henge_vm_set_battery(double percent, int plugged, int charging, int full) { hv_power_set(percent, plugged, charging, full); }
 void henge_share_set_clipboard(const char *text) { hv_share_set_clipboard(text); }

@@ -33,6 +33,9 @@ enum EngineTuning {
         "HV_WFI_SPIN": "0",    // microseconds an idle CPU watches for work before sleeping
         "HV_SYNC_WAIT": "2",   // park long inter-CPU waits under serious or critical host heat pressure
         "HV_FLUSH": "2",       // disk flush: F_BARRIERFSYNC, ordered but without a full fsync
+        // The shared folder's reads and writes skip iPadOS's file cache (devices/virtio_fs.c): the Mac keeps its own copy
+        // of what it reads there, so another on this side only takes the iPad's memory. 1 = cached.
+        "HV_FS_CACHE": "0",
         "HV_QOS": "init",      // leave interactive priority to input and presentation by default
         "HV_STATS": "0",       // detailed CPU/MMU profiling adds work per event; opt in via henge-env.txt
     ]

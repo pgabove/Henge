@@ -254,6 +254,7 @@ static uint64_t tick_locked(HvMachine *m, HvCpu *cpu) {
     hv_pvg_lite_poll(b->pvg);
     hv_virtio_blk_poll(b->root_blk);
     hv_virtio_blk_poll(b->aux_blk);
+    hv_virtio_fs_poll(b->fs);
     hv_xhci_poll(b->usb);
     hv_virtio_input_poll(b->keyboard);
     hv_virtio_input_poll(b->mouse);
@@ -373,6 +374,10 @@ int hv_vmapple_create(HvVmapple *b, HvMachine *m, HvCpu *cpu, uint64_t ram_size,
     battery = 1;
 #endif
     if (battery && ordinary && !(getenv("HV_POWER") && !atoi(getenv("HV_POWER")))) b->power = hv_virtio_power_create(m, b->pcie);
+    /* The shared folder as a file system macOS mounts by itself (virtio-fs), next to the network share. Not for the
+       installer or Recovery. HV_FS=0 leaves it out; HV_FS_TAG names it otherwise (then mount_virtiofs mounts it by that name). */
+    if (ordinary && hv_virtio_fs_folder() && !(getenv("HV_FS") && !atoi(getenv("HV_FS"))))
+        b->fs = hv_virtio_fs_create(m, b->pcie, hv_virtio_fs_folder(), getenv("HV_FS_TAG") ? getenv("HV_FS_TAG") : HV_VFS_TAG);
     /* Installer boots (the ROM goes to DFU) get the USB device port, as VZ gives it. */
     if (cfg->run_installer1 || cfg->run_installer2) {
         b->vusb = hv_virtio_usb_create(m, b->pcie);
@@ -408,6 +413,7 @@ void hv_vmapple_reset_cpu(HvVmapple *b) {
 void hv_vmapple_destroy(HvVmapple *b) {
     if (b->prefault_started) pthread_join(b->prefault_thread, NULL);
     /* Device workers and GPU completions can still touch RAM and the GIC. */
+    hv_virtio_fs_destroy(b->fs);
     hv_virtio_blk_destroy(b->root_blk);
     hv_virtio_blk_destroy(b->aux_blk);
     hv_pvg_lite_destroy(b->pvg);
