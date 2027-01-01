@@ -1,6 +1,9 @@
 // Runs inside macOS on a Henge/iDream virtual Mac, as a LaunchAgent. It keeps the clipboard in step with the device,
-// and keeps the shared folder mounted. Where the device is takes root to tell macOS: tools/idream-setup.sh does that.
+// keeps the shared folder mounted, and shuts macOS down when the iPad's Shut Down asks (loginwindow's own event, so
+// apps quit as usual and one with unsaved changes still asks). Where the device is takes root to tell macOS:
+// tools/idream-setup.sh does that.
 #import <AppKit/AppKit.h>
+#import <CoreServices/CoreServices.h>
 #include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -278,6 +281,53 @@ static void keepMounted(void) {
     });
 }
 
+// ---- shutting down ----
+
+/* Shut Down on the iPad: macOS shuts down as from its Apple menu, without asking first. Apps quit as usual, so one
+   with unsaved changes still asks, and one can stop it. loginwindow's own event (Apple QA1134), which takes no
+   permission prompt. */
+static void shutDown(void) {
+    ProcessSerialNumber loginwindow = {0, 1}; /* kSystemProcess */
+    AEAddressDesc target;
+    AppleEvent event, reply = {typeNull, NULL};
+    OSStatus err = AECreateDesc(typeProcessSerialNumber, &loginwindow, sizeof loginwindow, &target);
+    if (!err) {
+        err = AECreateAppleEvent(kCoreEventClass, kAEShutDown, &target, kAutoGenerateReturnID, kAnyTransactionID, &event);
+        AEDisposeDesc(&target);
+    }
+    if (!err) {
+        err = AESendMessage(&event, &reply, kAENoReply, kAEDefaultTimeout);
+        AEDisposeDesc(&event);
+    }
+    agentLog([NSString stringWithFormat:@"asked macOS to shut down: %d", (int)err]);
+}
+
+/* The iPad's Shut Down reaches the guest through /.idream/shutdown (host/share.c), a long-poll like the clipboard's:
+   a fresh value each time it is tapped, acted on once. A Henge without that endpoint answers 404; this then waits
+   and tries again, doing nothing, so it is harmless on an older host. The power button is iDream's other way down. */
+static void followShutdown(void) {
+    NSString *done = nil;
+    unsigned long seq = 0;
+    for (BOOL first = YES;; first = NO) {
+        int status = 0;
+        unsigned long now = seq;
+        NSData *body = request(@"GET", [NSString stringWithFormat:@"/.idream/shutdown?since=%lu", first ? ULONG_MAX >> 1 : seq], nil, &status, &now);
+        if (!body) { sleep(5); continue; }
+        if (status == 404) { sleep(60); continue; } /* this host serves no shutdown endpoint */
+        if (status != 200) { sleep(5); continue; }  /* 204: no change within the long-poll window */
+        BOOL news = !first && now != seq;
+        seq = now;
+        NSString *token = [[[NSString alloc] initWithData:body encoding:NSUTF8StringEncoding]
+                              stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+        if (!token.length) continue;
+        if (first) { done = token; continue; } /* a value left from before this agent started: don't act on it */
+        if (news && ![token isEqual:done]) {
+            done = token;
+            dispatch_async(dispatch_get_main_queue(), ^{ shutDown(); });
+        }
+    }
+}
+
 int main(void) {
     // Setup Assistant and the like: no person, so nothing to share. launchd would start it again if it ended.
     if (getuid() < 500)
@@ -286,6 +336,7 @@ int main(void) {
         agentLog(@"agent started (idream v3)");
         lastChange = NSPasteboard.generalPasteboard.changeCount;
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{ followDevice(); });
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{ followShutdown(); });
         keepMounted();
         [NSTimer scheduledTimerWithTimeInterval:1 repeats:YES block:^(NSTimer *timer) { (void)timer; checkClipboard(); }];
         [NSTimer scheduledTimerWithTimeInterval:3 repeats:YES block:^(NSTimer *timer) { (void)timer; keepMounted(); }];

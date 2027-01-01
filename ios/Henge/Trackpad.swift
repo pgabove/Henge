@@ -169,6 +169,42 @@ struct Trackpad: UIViewRepresentable {
             }
         }
 
+        /// iPadOS stole the fingers (an edge swipe, a 4/5-finger gesture, a banner). A cancelled touch
+        /// must not read as a tap on macOS: `nativeEnded` lifts each contact where it lies, and a short
+        /// down/up at one spot is exactly a tap, so macOS clicks. Here each contact is lifted after being
+        /// nudged well past macOS's tap-slop, so the down/up pair reads as an aborted drag, not a click.
+        /// (Like `SillTouchEngine.cancelAll`, which spoils the pending tap on the non-native touchscreen
+        /// path; native touch's tap recognition lives in macOS, so the only spoiler we have is movement.)
+        private func nativeCancelled(_ touches: Set<UITouch>) {
+            for touch in touches {
+                guard let id = nativeIDs.removeValue(forKey: ObjectIdentifier(touch)) else { continue }
+                if !nativeHudShown {
+                    let (x, y) = nativeCancelLift(touch)
+                    henge_vm_ts_touch(id, 1, x, y, SillTouchEngine.ms(touch.timestamp))
+                    henge_vm_ts_touch(id, 2, x, y, SillTouchEngine.ms(touch.timestamp))
+                }
+            }
+            if nativeIDs.isEmpty {
+                nativeActive = false
+                nativeHudShown = false
+            }
+        }
+
+        /// The lift point for a cancelled native contact: the finger's current place pulled ~1/8 of the
+        /// 0...HV_TS_MAX span toward the screen centre on each axis. That is comfortably past macOS's
+        /// tap-slop (so the cancelled touch is not taken for a tap) yet always moves away from the
+        /// nearest edge and never reaches the far one, so the nudge itself cannot fire a Dock or
+        /// Notification Centre edge swipe. Only the lift frame is sent (phase 1 updates the position in
+        /// place; phase 2 emits the report), so macOS never sees an in-range path that could read as a
+        /// swipe — it sees one contact that appeared and vanished having jumped.
+        private func nativeCancelLift(_ touch: UITouch) -> (Int32, Int32) {
+            let (x, y) = nativePoint(touch)
+            let mid: Int32 = 16384   // centre of 0...32767 (HV_TS_MAX)
+            let step: Int32 = 4096   // ~1/8 of the span: > tap-slop, < the distance to any edge
+            func nudged(_ v: Int32) -> Int32 { v <= mid ? v + step : v - step }
+            return (nudged(x), nudged(y))
+        }
+
         override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
             if !nativeActive && nativeIDs.isEmpty && engine.activeFingerCount == 0 && nativeWanted() {
                 nativeActive = true
@@ -227,6 +263,11 @@ struct Trackpad: UIViewRepresentable {
         }
 
         override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+            if nativeActive {
+                // macOS owns the fingers: lift them so a cancel can't read as a tap (stray click).
+                nativeCancelled(touches)
+                return
+            }
             if !nativeActive && engine.mode == .touchscreen && engine.activeFingerCount > 0
                 && touches.contains(where: { $0.type != .indirectPointer }) {
                 // iPadOS took the fingers for something of its own: nothing was tapped, and nothing stays down.

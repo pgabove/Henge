@@ -13,7 +13,7 @@ VIDEO_LIBS = -framework VideoToolbox -framework CoreVideo -framework CoreMedia
 METAL_LIBS = $(VIDEO_LIBS) -framework Foundation -framework QuartzCore -framework Metal -framework IOSurface -framework CoreGraphics -framework ImageIO -framework UniformTypeIdentifiers
 
 TESTS = $(B)/test_classify $(B)/test_jit_region $(B)/test_operands $(B)/test_jit $(B)/test_mem \
-        $(B)/test_mmu $(B)/test_exc $(B)/test_devices $(B)/test_dt_fixup $(B)/test_shutdown $(B)/test_legacy_vmm $(B)/test_serial $(B)/test_platform $(B)/test_pvg_hash
+        $(B)/test_mmu $(B)/test_misalign $(B)/test_exc $(B)/test_devices $(B)/test_dt_fixup $(B)/test_shutdown $(B)/test_legacy_vmm $(B)/test_serial $(B)/test_platform $(B)/test_pvg_hash
 
 all: $(TESTS) $(B)/hengevm $(B)/hengevm-ref $(B)/hvsparse
 
@@ -88,6 +88,9 @@ $(B)/test_operands: tests/test_operands.c tests/operand_cases.s $(B)/operands.o
 	$(CC) $(CFLAGS) $^ -o $@
 $(B)/test_mmu: tests/test_mmu.c $(ENGINE)
 	$(CC) $(CFLAGS) tests/test_mmu.c $(ENGINE) -o $@
+
+$(B)/test_misalign: tests/test_misalign.c $(ENGINE)
+	$(CC) $(CFLAGS) tests/test_misalign.c $(ENGINE) -o $@
 
 $(B)/bench_tlbi_fanout: tests/bench_tlbi_fanout.c $(ENGINE)
 	$(CC) $(CFLAGS) $^ -o $@

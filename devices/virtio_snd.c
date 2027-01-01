@@ -55,6 +55,47 @@ static void put32(uint8_t *p, uint32_t v) {
     memcpy(p, &v, 4);
 }
 
+/* ---- the host's player ---- */
+
+/* Back off after a failed start: once a second at first, then less often. The clock drains the ring meanwhile. */
+static void host_retry_schedule(HvVirtioSnd *d) {
+    if (!d->host_failures) fprintf(stderr, "hengevm: sound: the host's output would not start; trying again\n");
+    d->host_failures++;
+    unsigned wait_s = d->host_failures < 4 ? 1 : d->host_failures < 10 ? 4 : 15;
+    d->host_retry_ns = now_ns() + (uint64_t)wait_s * 1000000000ull;
+}
+
+/* Ask the host to start playing the running stream. The backend's start is asynchronous (host/audio_mac.c runs
+   it off the guest CPU and returns at once), so a 0 return means only "accepted": host_on is believed on until a
+   real failure comes back through hv_virtio_snd_host_failed. A start refused on the spot drains by the clock. */
+static void host_start(HvVirtioSnd *d) {
+    d->host_on = 0;
+    if (!d->backend.start) return;
+    atomic_store(&d->host_failed, 0);
+    if (d->backend.start(d->backend.opaque, d->channels, d->format, d->rate_hz) == 0) {
+        d->host_on = 1;
+        return;
+    }
+    host_retry_schedule(d);
+}
+
+static void host_stop(HvVirtioSnd *d) {
+    if (d->host_on && d->backend.stop) d->backend.stop(d->backend.opaque);
+    d->host_on = 0;
+}
+
+void hv_virtio_snd_kick(HvVirtioSnd *d) {
+    if (!d) return;
+    atomic_store(&d->host_kick, 1);
+    hv_machine_wake(d->vio.m);
+}
+
+void hv_virtio_snd_host_failed(HvVirtioSnd *d) {
+    if (!d) return;
+    atomic_store(&d->host_failed, 1);
+    hv_machine_wake(d->vio.m);
+}
+
 /* ---- control queue ---- */
 
 static uint32_t control(HvVirtioSnd *d, const HvVirtqElem *e) {
@@ -168,8 +209,14 @@ static uint32_t control(HvVirtioSnd *d, const HvVirtqElem *e) {
                 d->running = 1;
                 d->clock_start_ns = now_ns();
                 d->clock_start_consumed = atomic_load(&d->consumed);
-                if (d->backend.start && d->backend.start(d->backend.opaque, d->channels, d->format, d->rate_hz) != 0)
-                    d->backend.start = NULL;
+                d->host_failures = 0;
+                host_start(d); /* if the host can't play it yet, the clock drains it until it can */
+                static unsigned starts_logged;
+                if (starts_logged < 4) {
+                    starts_logged++;
+                    fprintf(stderr, "hengevm: sound: the guest plays %u ch, format %u, %u Hz (host output %s)\n",
+                            d->channels, d->format, d->rate_hz, d->host_on ? "on" : "off");
+                }
             }
         } else if (stream == 1) {
             if (!d->rx_prepared) { status = S_BAD_MSG; break; }
@@ -187,7 +234,7 @@ static uint32_t control(HvVirtioSnd *d, const HvVirtqElem *e) {
         break;
     case R_PCM_STOP:
         if (stream == 0) {
-            if (d->running && d->backend.stop) d->backend.stop(d->backend.opaque);
+            host_stop(d);
             d->running = 0;
         } else if (stream == 1) {
             if (d->rx_running && d->rx_backend.stop) d->rx_backend.stop(d->rx_backend.opaque);
@@ -198,7 +245,7 @@ static uint32_t control(HvVirtioSnd *d, const HvVirtqElem *e) {
         break;
     case R_PCM_RELEASE:
         if (stream == 0) {
-            if (d->running && d->backend.stop) d->backend.stop(d->backend.opaque);
+            host_stop(d);
             d->running = 0;
             d->prepared = 0;
             for (; d->pcopy != d->ptail; d->pcopy++) d->pending_end[d->pcopy % HV_VSND_PENDING] = atomic_load(&d->written);
@@ -320,8 +367,21 @@ uint32_t hv_virtio_snd_push(HvVirtioSnd *d, const void *buf, uint32_t len) {
 void hv_virtio_snd_poll(HvVirtioSnd *d) {
     if (!d) return;
     HvVirtio *v = &d->vio;
-    /* Output pacing fallback when no host playback backend is active */
-    if (d->running && !d->backend.start && d->frame_bytes) {
+    if (atomic_exchange(&d->host_kick, 0) && d->running) { /* the host's audio came back: a new player */
+        host_stop(d);
+        if (d->backend.reset) d->backend.reset(d->backend.opaque);
+        d->clock_start_ns = now_ns();
+        d->clock_start_consumed = atomic_load(&d->consumed);
+        d->host_failures = 0;
+        host_start(d);
+    } else if (d->running && d->host_on && atomic_exchange(&d->host_failed, 0)) { /* a start we believed in did not play */
+        host_stop(d);
+        host_retry_schedule(d);
+    } else if (d->running && !d->host_on && d->backend.start && now_ns() >= d->host_retry_ns) {
+        host_start(d);
+    }
+    /* No host player: the stream plays at its rate by the wall clock. */
+    if (d->running && !d->host_on && d->frame_bytes) {
         uint64_t now = now_ns();
         uint64_t target = d->clock_start_consumed +
                           (now - d->clock_start_ns) * d->rate_hz / 1000000000ull * d->frame_bytes;
@@ -331,7 +391,9 @@ void hv_virtio_snd_poll(HvVirtioSnd *d) {
             d->clock_start_ns = now;
             d->clock_start_consumed = w;
         }
-        if (target > atomic_load(&d->consumed)) atomic_store(&d->consumed, target);
+        /* Only ever forward: a host render that was still finishing may have moved it on. */
+        uint64_t c = atomic_load(&d->consumed);
+        while (target > c && !atomic_compare_exchange_weak(&d->consumed, &c, target)) {}
     }
     take_tx(d);
     uint64_t c = atomic_load_explicit(&d->consumed, memory_order_acquire);
@@ -449,8 +511,9 @@ void hv_virtio_snd_resume(HvVirtioSnd *d) {
     if (!d) return;
     d->clock_start_ns = now_ns();
     d->clock_start_consumed = atomic_load(&d->consumed);
-    if (d->running && d->backend.start && d->backend.start(d->backend.opaque, d->channels, d->format, d->rate_hz) != 0)
-        d->backend.start = NULL;
+    d->host_on = 0;
+    d->host_failures = 0;
+    if (d->running) host_start(d);
     if (d->rx_running && d->rx_backend.start)
         d->rx_backend.start(d->rx_backend.opaque, d->rx_channels, d->rx_format, d->rx_rate_hz);
 }

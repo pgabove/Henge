@@ -373,6 +373,12 @@ void henge_vm_stop(void) {
     pthread_rwlock_unlock(&api_lock);
 }
 
+void henge_vm_power_button(void) {
+    if (!lock_running()) return;
+    hv_vm_power_button(100); /* the running lock held meanwhile: the Mac is not released under the press */
+    pthread_rwlock_unlock(&api_lock);
+}
+
 long henge_vm_balloon(long target_mb) {
     if (!lock_running()) return -1;
     HvVmapple *b = hv_vm_board();
@@ -532,6 +538,11 @@ void henge_vm_mouse_button(int button, int down) {
 void henge_vm_mouse_scroll(int dx, int dy) {
     if (!lock_running()) return;
     hv_vm_mouse_scroll(dx, dy);
+    pthread_rwlock_unlock(&api_lock);
+}
+void henge_vm_audio_kick(void) {
+    if (!lock_running()) return;
+    hv_vm_audio_kick();
     pthread_rwlock_unlock(&api_lock);
 }
 void henge_vm_set_cursor_style(int scale, int sharp) {

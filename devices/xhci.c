@@ -1270,14 +1270,23 @@ static void port_write(HvXhci *x, int p, uint32_t v) {
         return;
     }
     if ((v & PORT_LWS) && (s & PORT_CCS)) {
-        uint32_t pls = (v >> PORT_PLS_SHIFT) & 0xf;
-        s = (s & ~(0xfu << PORT_PLS_SHIFT)) | pls << PORT_PLS_SHIFT;
-        if (pls == 0 || pls == 15) { /* U0 or resume: report the link change */
+        uint32_t old_pls = (s >> PORT_PLS_SHIFT) & 0xfu;
+        uint32_t pls = (v >> PORT_PLS_SHIFT) & 0xfu;
+        /* Report a link change only when the link state actually moves, as QEMU's xhci_port_write
+           does (ported from BlkDev9 a314926d0). macOS rewrites PORTSC with LWS|U0 while the port is
+           already in U0; emitting a port-status event for that made the interrupt handler write it
+           again -- the 1-2M MMIO/s xHCI storm for ~20s at boot and login (130K port events/s against
+           16K/s of real commands, guest kernel ~50%). U0 reached from any other state reports PLC;
+           U3 suspend changes the link with no event; resume (PLS=15) and every other target fall
+           through unchanged, so macOS's resume-by-writing-U0 (old_pls=U3 -> U0) still reports PLC. */
+        if (pls == 0 && old_pls != 0) { /* U0: link change */
             s = (s & ~(0xfu << PORT_PLS_SHIFT)) | PORT_PLC;
             x->portsc[p] = s;
             port_event(x, p);
             return;
         }
+        if (pls == 3 && old_pls < 3) /* U3 suspend: the link state changes, no event */
+            s = (s & ~(0xfu << PORT_PLS_SHIFT)) | (3u << PORT_PLS_SHIFT);
     }
     s = (s & ~PORT_PP) | (v & PORT_PP);
     x->portsc[p] = s;

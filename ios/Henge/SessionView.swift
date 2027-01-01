@@ -57,6 +57,8 @@ struct SessionView: View {
     @AppStorage("henge.tips.stillWallpaperShown") private var stillWallpaperTipShown = false
     @State private var showWallpaperTip = false
     @State private var confirmStop = false
+    @State private var shutDownAsked: Date? /* Shut Down: macOS was asked to shut down, and the session waits for it */
+    @State private var shutDownSlow = false /* still running a while later */
     @State private var zoomCentre = CGPoint(x: 0.5, y: 0.5) // where the zoomed view is, 0...1 of the Mac's screen
     @State private var map: UIImage?
     @State private var zoomFollowing: Task<Void, Never>?
@@ -249,6 +251,7 @@ struct SessionView: View {
                             .allowsHitTesting(false)
                     }
                 }
+                if shutDownAsked != nil && state == 1 { shutDownBanner(full, insets) }
                 if state == 2 {
                     StoppedMacView(outcome: henge_vm_exit_outcome(), reason: String(cString: henge_vm_exit_reason()),
                                    start: { bootAttempt += 1 }, close: close)
@@ -270,6 +273,7 @@ struct SessionView: View {
             .animation(.easeInOut(duration: 0.22), value: controlsHidden)
             .animation(.easeInOut(duration: 0.25), value: showRevealHint)
             .animation(.easeInOut(duration: 0.25), value: showWallpaperTip)
+            .animation(.easeInOut(duration: 0.25), value: shutDownAsked)
             .onReceive(NotificationCenter.default.publisher(for: UIPointerLockState.didChangeNotification)) { _ in
                 pointerRefused = PointerLock.refused
             }
@@ -288,10 +292,11 @@ struct SessionView: View {
         .persistentSystemOverlays(macFocus ? .automatic : .hidden)
         .defersSystemGestures(on: macEdges)
         .sheet(isPresented: $showDetails) { details }
-        .confirmationDialog(L10n.format("Force shut down \"%@\"?", String(describing: mac.name)), isPresented: $confirmStop, titleVisibility: .visible) {
+        .confirmationDialog(L10n.format("Shut down \"%@\"?", String(describing: mac.name)), isPresented: $confirmStop, titleVisibility: .visible) {
+            Button(L10n.text("Shut Down")) { shutDown() }
             Button(L10n.text("Force Shut Down"), role: .destructive) { finish() }
         } message: {
-            Text(L10n.text("This immediately cuts power to the virtual Mac. Any unsaved files or progress will be lost."))
+            Text(L10n.text("Shut Down asks macOS to shut down, as from its Apple menu, so apps with unsaved changes can ask first. Force Shut Down cuts power at once and loses anything unsaved."))
         }
         .onChange(of: zoomed) { on in
             zoomFollowing?.cancel()
@@ -324,6 +329,7 @@ struct SessionView: View {
         .onChange(of: sharpCursor) { value in henge_vm_set_cursor_style(Int32(cursorScale), value ? 1 : 0) }
         .onAppear {
             UIApplication.shared.isIdleTimerDisabled = true
+            HengeAudio.shared.activate()
             henge_vm_set_cursor_style(Int32(cursorScale), sharpCursor ? 1 : 0)
             HardwareMouse.shared.start(scrollSpeed: scrollSpeed)
             VolumeClicks.shared.start()
@@ -1169,11 +1175,24 @@ struct SessionView: View {
                 HardwareMouse.shared.stop()
                 henge_vm_absolute_cancel()
                 UIApplication.shared.isIdleTimerDisabled = false
+                if shutDownAsked != nil {
+                    shutDownAsked = nil
+                    if henge_vm_exit_outcome() == Int32(HENGE_VM_OUTCOME_SHUTDOWN.rawValue) {
+                        HengeLog.log("session", "macOS shut down, as Shut Down asked")
+                        try? InstantResume.discard(for: runningMac ?? mac) /* turned off: nothing to pick up */
+                        close()
+                        break
+                    }
+                }
                 HengeLog.log("session", "showing stopped Mac: \(String(cString: henge_vm_exit_reason()))")
                 if (henge_vm_exit_outcome() == Int32(HENGE_VM_OUTCOME_RESTART.rawValue) || recoveryBootHops > 0) && henge_vm_can_start() != 0 {
                     bootAttempt += 1
                 }
                 break
+            }
+            if let asked = shutDownAsked, !shutDownSlow, Date().timeIntervalSince(asked) > 30 {
+                shutDownSlow = true
+                HengeLog.log("session", "macOS has not shut down 30 s after Shut Down")
             }
             tick += 1
             followSetup()
@@ -1290,7 +1309,60 @@ struct SessionView: View {
         }
     }
 
+    /// Shut Down: macOS shuts down as from its Apple menu, and the session closes once the Mac has turned itself off.
+    /// The Mac's power button is pressed; macOS asks on the Mac (Shut Down is its default button), so apps with unsaved
+    /// changes can still save or stop it. Turn Off Now is the old way, at once.
+    private func shutDown() {
+        confirmStop = false
+        guard state == 1 else { return finish() }
+        MacPreview.saveNow(for: runningMac ?? mac) /* the Mac as it was, before macOS closes its windows */
+        shutDownSlow = false
+        shutDownAsked = Date()
+        DispatchQueue.global(qos: .userInitiated).async { henge_vm_power_button() }
+        HengeLog.log("session", "Shut Down: the power button")
+    }
+
+    private func keepRunning() {
+        shutDownAsked = nil
+    }
+
+    private func shutDownBanner(_ full: CGSize, _ insets: EdgeInsets) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 10) {
+                ProgressView().tint(.white)
+                Text(L10n.format("Shutting down \"%@\"…", String(describing: mac.name))).font(.system(size: 15, weight: .semibold))
+            }
+            Text(shutDownSlow ? L10n.text("It is still running: an app on the Mac may be asking to save, or the shutdown was stopped there.")
+                 : L10n.text("Choose Shut Down on the Mac if it asks."))
+                .font(.system(size: 14)).foregroundStyle(.white.opacity(0.75))
+                .fixedSize(horizontal: false, vertical: true)
+            HStack(spacing: 18) {
+                Spacer()
+                Button(L10n.text("Keep Running")) {
+                    HengeLog.log("session", "Shut Down: kept running")
+                    keepRunning()
+                }
+                Button(L10n.text("Turn Off Now")) {
+                    HengeLog.log("session", "Shut Down: turned off at once")
+                    keepRunning()
+                    finish()
+                }
+                .foregroundStyle(Desk.bad)
+            }
+            .font(.system(size: 15, weight: .semibold))
+            .foregroundStyle(Desk.accentLight)
+        }
+        .foregroundStyle(.white)
+        .padding(.horizontal, 18).padding(.vertical, 14)
+        .frame(maxWidth: min(full.width - 40, 440))
+        .deskGlass(in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .position(x: full.width / 2, y: insets.top + 74)
+        .transition(.opacity)
+        .accessibilityIdentifier("shutting-down")
+    }
+
     private func finish() {
+        shutDownAsked = nil
         let currentMac = runningMac ?? mac
         MacPreview.saveNow(for: currentMac)
         InstantResume.forceStop(currentMac)

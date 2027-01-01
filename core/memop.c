@@ -159,6 +159,7 @@ int hv_mem_decode(uint32_t insn, HvMemOp *op) {
         op->size = size;
         op->rm = 31;
         op->bytes = 1u << size;
+        op->align = 1; /* as LDAR: the host's own fault, if it crosses 16 bytes, would end the VM */
         op->store = opc == 0;
         op->load = opc != 0;
         if (opc == 2) {
@@ -461,7 +462,7 @@ static uint64_t atomic_result(int aop, int size, uint64_t old, uint64_t s) {
 static int do_atomic(HvCpu *cpu, const HvMemOp *op, uint64_t va, int el, uint64_t pc) {
     int size = op->size;
     uint32_t bytes = 1u << size;
-    if (va & (bytes - 1)) return alignment_fault(cpu, va, 1, pc);
+    if (va & (bytes - 1)) return alignment_fault(cpu, va, 0, pc); /* a read: its read would fault too */
     void *host;
     uint64_t pa;
     if (rmw_target(cpu, va, bytes, el, pc, &host, &pa)) return 1;
@@ -499,7 +500,7 @@ external:
 
 static int do_casp(HvCpu *cpu, const HvMemOp *op, uint64_t va, int el, uint64_t pc) {
     uint32_t esize = 1u << op->size, bytes = esize * 2;
-    if (va & (bytes - 1)) return alignment_fault(cpu, va, 1, pc);
+    if (va & (bytes - 1)) return alignment_fault(cpu, va, 0, pc); /* a read: its read would fault too */
     void *host;
     uint64_t pa;
     if (rmw_target(cpu, va, bytes, el, pc, &host, &pa)) return 1;

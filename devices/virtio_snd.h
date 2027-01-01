@@ -17,8 +17,15 @@
 #define HV_VSND_RATE_48000 7
 
 typedef struct HvVirtioSndBackend {
+    /* Called on a guest CPU holding the device lock, so it must not wait on the host's audio server:
+       host/audio_mac.c starts and stops the output unit on a queue of its own and returns at once.
+       Return 0 if the request was accepted. A start that the host finds it cannot play reports so later
+       through hv_virtio_snd_host_failed, and the ring then drains by the clock until a retry. */
     int (*start)(void *opaque, unsigned channels, unsigned format, unsigned rate_hz);
     void (*stop)(void *opaque);
+    /* Optional, CPU thread: throw the host's player away, so the next start builds a new one
+       (after an interruption or a media services reset, the old one may never play again). */
+    void (*reset)(void *opaque);
     void *opaque;
 } HvVirtioSndBackend;
 
@@ -37,6 +44,14 @@ typedef struct HvVirtioSnd {
     uint64_t pending_end[HV_VSND_PENDING];
     uint32_t phead, pcopy, ptail;
     uint64_t underruns, xfers;
+    /* The host's player for a running stream: playing, or failed and to be tried again at host_retry_ns
+       (the clock drains the ring meanwhile). A failure is not for good: iOS refuses to start audio during
+       a call or before the app's session is active, and plays again after. */
+    int host_on;
+    uint32_t host_failures;
+    uint64_t host_retry_ns;
+    _Atomic int host_kick;   /* any thread: start the host's player again from scratch */
+    _Atomic int host_failed; /* the audio queue: an accepted start could not play; the CPU thread drains + retries */
 
     /* stream 1: input (capture / microphone) */
     unsigned rx_channels, rx_format, rx_rate, rx_frame_bytes, rx_rate_hz;
@@ -53,6 +68,12 @@ typedef struct HvVirtioSnd {
 HvVirtioSnd *hv_virtio_snd_create(HvMachine *m, HvPcie *bus);
 void hv_virtio_snd_poll(HvVirtioSnd *d);
 void hv_virtio_snd_resume(HvVirtioSnd *d);
+/* Any thread: the host's audio came back (an interruption ended, the route changed, media services were
+   reset): the CPU thread rebuilds the host's player for a running stream at its next poll. */
+void hv_virtio_snd_kick(HvVirtioSnd *d);
+/* The audio backend (any thread): a start it accepted turned out not to play. The CPU thread then drains
+   the ring by the clock and tries the host's player again later. */
+void hv_virtio_snd_host_failed(HvVirtioSnd *d);
 uint32_t hv_virtio_snd_pull(HvVirtioSnd *d, void *buf, uint32_t len);
 uint32_t hv_virtio_snd_push(HvVirtioSnd *d, const void *buf, uint32_t len);
 

@@ -45,6 +45,9 @@ void hv_pvg_lite_mirror_mapper(HvPvgLite *p, uint64_t off, uint64_t v);
    anything, so by then nothing may write to them any more. */
 void hv_pvg_lite_on_unmap(HvPvgLite *p, void (*fn)(void *opaque, uint32_t mapping), void *opaque);
 void hv_pvg_metal_unmap(HvPvgMetal *m, uint32_t mapping);
+/* once everything handed to metal so far has run and the gpu has finished it: hv_pvg_lite_mapper_done(lite, index). */
+void hv_pvg_metal_after_gpu(HvPvgMetal *m, HvPvgLite *lite, uint64_t index);
+void hv_pvg_lite_mapper_done(HvPvgLite *p, uint64_t index);
 void hv_pvg_metal_cursor_moved(HvPvgMetal *m);
 void hv_pvg_metal_set_cursor_style(HvPvgMetal *m, int scale, int sharp);
 void hv_pvg_lite_set_cursor_style(HvPvgLite *p, int scale, int sharp);

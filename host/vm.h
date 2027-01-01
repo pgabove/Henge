@@ -80,6 +80,9 @@ void hv_vm_cpu_qos(void);
 int hv_vm_run_cpu0(void);
 /* Stop at the next block; the CPUs' threads end. */
 void hv_vm_stop(void);
+/* Press the Mac's power button for ms milliseconds, as a person would (macOS asks whether to shut down, restart or
+   sleep). Returns once it is let go: not on a CPU thread. */
+void hv_vm_power_button(int ms);
 /* Instant resume (see snapshot.h). hv_vm_pause stops every CPU at a block boundary and quiets the devices (disk
    requests finished, the GPU's own memory copied back into the guest's, sound stopped), keeping the machine whole:
    0, or -1 if it stopped for good instead (shut down, or a CPU stopped it at the same moment). A machine whose CPU 0
@@ -108,6 +111,9 @@ void hv_vm_mouse_move(int dx, int dy);
 void hv_vm_mouse_button(int button, int down); /* 0 left, 1 right, 2 middle */
 void hv_vm_mouse_wheel(int dy);
 void hv_vm_mouse_hwheel(int dx);
+/* Any thread: the host's audio came back (an interruption ended, the output changed); a playing stream gets a
+   new host player. */
+void hv_vm_audio_kick(void);
 void hv_vm_mouse_scroll(int dx, int dy);
 void hv_vm_set_cursor_style(int scale, int sharp);
 /* The Magic Trackpad 2 on the USB bus: a finger on it. phase: 0 down, 1 move, 2 up; id a

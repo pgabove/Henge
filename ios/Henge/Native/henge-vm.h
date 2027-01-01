@@ -55,6 +55,8 @@ enum HengeVmOutcome {
 };
 int henge_vm_exit_outcome(void);
 void henge_vm_stop(void);
+/* The Mac's power button, pressed briefly: macOS asks whether to shut down, restart or sleep. Blocks 0.1 s. */
+void henge_vm_power_button(void);
 void henge_vm_set_host_thermal_pressure(int high);
 /* Testing: sets a translation knob (core/machine.h) in the running machine; nonzero if it exists. */
 int henge_vm_knob(const char *name, int value);
@@ -131,6 +133,9 @@ void henge_vm_mouse_move(int dx, int dy);
 void henge_vm_mouse_button(int button, int down);
 /* Wheel units: dy > 0 up, dx > 0 right. */
 void henge_vm_mouse_scroll(int dx, int dy);
+/* The device's audio came back (an interruption ended, media services were reset, the output changed): a sound
+   the Mac is playing gets a new player. */
+void henge_vm_audio_kick(void);
 void henge_vm_set_cursor_style(int scale, int sharp);
 /* The Magic Trackpad 2 the Mac sees on its USB bus: a finger on it. phase: 0 down, 1 move, 2 up;
    finger a stable 1..15 per touch; x, y sensor units 0..8134, 0..5206. ts_ms is the touch

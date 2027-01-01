@@ -175,8 +175,13 @@ final class SillTouchEngine {
         let nx = min(max((p.x - rect.minX) / rect.width, 0.0), 1.0)
         let ny = min(max((p.y - rect.minY) / rect.height, 0.0), 1.0)
         return (
-            Int32((nx * 32767.0).rounded()),
-            Int32((ny * 32767.0).rounded())
+            // Scale by 32766, not the 32767 logical maximum: rounding a full-scale coordinate to the
+            // exact maximum lands one point off-screen, so right-edge (Notification Centre) and
+            // bottom-edge (Dock) swipes never start on macOS 27.3 (found via hnewcity/TouchBridge).
+            // The 0...32767 range above is unchanged; only the mapped full-scale value is pulled in
+            // by one point.
+            Int32((nx * 32766.0).rounded()),
+            Int32((ny * 32766.0).rounded())
         )
     }
 

@@ -709,6 +709,18 @@ void hv_vm_stop(void) {
     hv_machine_halt(&m, HV_HALT_HOST);
 }
 
+void hv_vm_power_button(int ms) {
+    if (!board.gpio) return;
+    char how[160];
+    hv_pl061_describe(board.gpio, how, sizeof how);
+    fprintf(stderr, "hengevm: the power button, pressed for %d ms (the Mac's GPIO: %s)\n", ms, how);
+    hv_pl061_set_input(board.gpio, HV_PL061_POWER_PIN, 1);
+    hv_machine_wake(&m);
+    usleep((useconds_t)ms * 1000);
+    hv_pl061_set_input(board.gpio, HV_PL061_POWER_PIN, 0);
+    hv_machine_wake(&m);
+}
+
 /* macOS's virtio mouse driver drops BTN_RIGHT, so the right button is a Control-click, with the right
    Control. The USB keyboard is read every 10 ms and the click goes over virtio, so Control goes down
    50 ms before the click and comes up 50 ms after it. The waits run on a serial queue that the pointer's
@@ -855,6 +867,10 @@ void hv_xhci_scroll(HvXhci *x, int dx, int dy);
 
 void hv_vm_mouse_wheel(int dy) { hv_vm_mouse_scroll(0, dy); }
 void hv_vm_mouse_hwheel(int dx) { hv_vm_mouse_scroll(dx, 0); }
+
+void hv_vm_audio_kick(void) {
+    if (sound_on) hv_virtio_snd_kick(board.snd);
+}
 
 void hv_vm_mouse_scroll(int dx, int dy) {
     if (atomic_load(&input_stopping) || (!dx && !dy)) return;
