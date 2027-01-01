@@ -88,8 +88,6 @@ enum Sharing {
 /// From hartlco/henge-ngx (GPL-2.0-or-later), adapted for iDream.
 @MainActor
 enum MacPower {
-    /// The Mac turned its display off or on (userInfo["off"]: Bool). Any touch, pointer or key from here turns it on again.
-    static let displayChanged = Notification.Name("idream.macDisplayChanged")
     private static var logged = ""
 
     static func tellBattery() {
@@ -106,9 +104,11 @@ enum MacPower {
         }
     }
 
-    /// For as long as a Mac is on the screen.
-    static func follow() async {
+    /// For as long as a Mac is on the screen. `displayOff`: the Mac turned its display off; any touch, pointer or key
+    /// from here turns it on again.
+    static func follow(displayOff: Binding<Bool>) async {
         var off = false, tick = 0
+        displayOff.wrappedValue = false
         while !Task.isCancelled {
             if tick % 10 == 0 { tellBattery() }
             tick += 1
@@ -116,7 +116,7 @@ enum MacPower {
             if now != off {
                 off = now
                 HengeLog.log("power", "the Mac turned its display \(off ? "off" : "on")")
-                NotificationCenter.default.post(name: displayChanged, object: nil, userInfo: ["off": off])
+                displayOff.wrappedValue = off
             }
             try? await Task.sleep(nanoseconds: 500_000_000)
         }
@@ -145,6 +145,26 @@ enum MacPower {
             return min(100, max(0, current * 100 / maximum))
         }
         return nil
+    }
+}
+
+/// Keeps the Mac told of the battery, and says whether the Mac has its display off.
+struct FollowMacPower: ViewModifier {
+    @Binding var displayOff: Bool
+
+    func body(content: Content) -> some View {
+        content.task { await MacPower.follow(displayOff: $displayOff) }
+    }
+}
+
+/// Black over a Mac whose display is off: its last picture would stay, looking stuck. Touches go through and wake it.
+struct MacAsleepCover: View {
+    let on: Bool
+
+    var body: some View {
+        if on { // nothing at all otherwise: a view over the Mac's picture costs the display time
+            Color.black.allowsHitTesting(false)
+        }
     }
 }
 
